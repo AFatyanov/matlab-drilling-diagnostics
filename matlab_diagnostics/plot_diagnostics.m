@@ -1,140 +1,329 @@
 function fig_handles = plot_diagnostics(drilling_data, features_data, final_events, ...
-    conn_mask, ECD, cuttings_load, packoff_index, MSE)
-% PLOT_DIAGNOSTICS Построение диагностических графиков
+    conn_mask, ECD, cuttings_load, packoff_index, MSE) %#ok<INUSD>
+% PLOT_DIAGNOSTICS Generate publication-ready English diagnostic figures.
 %
-% Вход:
-%   drilling_data - struct с данными бурения
-%   features_data - struct с признаками
-%   final_events - table с событиями
-%   conn_mask - маска соединений
-%   ECD, cuttings_load, packoff_index, MSE - физические параметры
+% Inputs:
+%   drilling_data - struct with time vector and drilling parameter table
+%   features_data - struct with observable diagnostic features
+%   final_events  - table of aggregated Diagnostic Events
+%   conn_mask     - logical vector [Nx1], true during planned pipe Connections
+%   ECD           - Equivalent Circulating Density [g/cm^3]
+%   cuttings_load - Annular Cuttings Load [m^3]
+%   packoff_index - Dimensionless Pack-off Index [-]
+%   MSE           - Mechanical Specific Energy [MPa]
 %
-% Выход:
-%   fig_handles - struct с handles графиков
+% Output:
+%   fig_handles   - struct with figure handles:
+%                     .timeseries    - 6-panel drilling & diagnostic time series
+%                     .risk_timeline - Risk Score and canonical class timeline
 
-data = drilling_data.data;
-time = drilling_data.time;
+    data = drilling_data.data;
+    time = drilling_data.time;
+    n = height(data);
 
-fig_handles = struct();
+    if nargin < 4 || isempty(conn_mask)
+        conn_mask = false(n, 1);
+    else
+        conn_mask = logical(conn_mask(:));
+    end
 
-%% График 1: Diagnostic Timeseries (основной)
-fig1 = figure('Position', [100, 100, 1400, 1200], 'Visible', 'off');
+    if n >= 2
+        dt = time(2) - time(1);
+    else
+        dt = minutes(15);
+    end
 
-% Подграфик 1: MD и ROP
-subplot(6,1,1);
-yyaxis left
-plot(time, data.MD, 'b-', 'LineWidth', 1.5);
-ylabel('MD (м)', 'FontSize', 10);
-yyaxis right
-plot(time, data.ROP, 'r-', 'LineWidth', 1);
-ylabel('ROP (м/ч)', 'FontSize', 10);
-title('Глубина и механическая скорость проходки', 'FontSize', 12);
-grid on;
+    conn_intervals = mask_to_time_intervals(time, conn_mask, dt);
+    event_intervals = events_to_time_intervals(final_events, dt);
 
-% Подграфик 2: Pit Volume и Gas
-subplot(6,1,2);
-yyaxis left
-plot(time, data.PitVolume, 'b-', 'LineWidth', 1.5);
-ylabel('Pit Volume (м³)', 'FontSize', 10);
-yyaxis right
-plot(time, data.Gas, 'r-', 'LineWidth', 1);
-ylabel('Gas (%)', 'FontSize', 10);
-title('Объём амбаров и газопоказания', 'FontSize', 12);
-grid on;
+    col_blue = [0.00, 0.45, 0.74];
+    col_orange = [0.85, 0.33, 0.10];
+    col_green = [0.13, 0.55, 0.13];
+    col_red = [0.80, 0.15, 0.15];
+    col_conn_shade = [0.82, 0.82, 0.82];
+    col_evt_shade = [0.92, 0.25, 0.25];
 
-% Подграфик 3: SPP и Torque
-subplot(6,1,3);
-yyaxis left
-plot(time, data.SPP, 'b-', 'LineWidth', 1.5);
-ylabel('SPP (бар)', 'FontSize', 10);
-yyaxis right
-plot(time, data.Torque, 'r-', 'LineWidth', 1);
-ylabel('Torque (кН·м)', 'FontSize', 10);
-title('Давление в манифольде и крутящий момент', 'FontSize', 12);
-grid on;
+    fig_handles = struct();
 
-% Подграфик 4: WOB и Hookload
-subplot(6,1,4);
-yyaxis left
-plot(time, data.WOB, 'b-', 'LineWidth', 1.5);
-ylabel('WOB (тонн)', 'FontSize', 10);
-yyaxis right
-plot(time, data.Hookload, 'r-', 'LineWidth', 1);
-ylabel('Hookload (тонн)', 'FontSize', 10);
-title('Нагрузка на долото и на крюк', 'FontSize', 12);
-grid on;
+    %% Figure 1: Six-panel Diagnostic Time Series
+    fig1 = figure('Position', [100, 100, 1400, 1380], 'Visible', 'off', 'Color', 'w');
 
-% Подграфик 5: ECD vs PP и FG
-subplot(6,1,5);
-plot(time, ECD, 'b-', 'LineWidth', 2, 'DisplayName', 'ECD');
-hold on;
-plot(time, data.PorePressure, 'g--', 'LineWidth', 1.5, 'DisplayName', 'Pore Pressure');
-plot(time, data.FractureGradient, 'r--', 'LineWidth', 1.5, 'DisplayName', 'Fracture Gradient');
+    % Panel 1: Measured Depth and ROP
+    ax1 = subplot(6, 1, 1);
+    plot_shaded_dual_panel(ax1, time, data.MD, 'MD', 'MD (m)', ...
+        data.ROP, 'ROP', 'ROP (m/h)', conn_intervals, event_intervals, ...
+        col_blue, col_orange, col_conn_shade, col_evt_shade);
+    title(ax1, 'Measured Depth (MD) and Rate of Penetration (ROP)', ...
+        'FontSize', 11, 'FontWeight', 'bold');
 
-if ~isempty(final_events)
-    ylim_vals = ylim;
-    for i = 1:height(final_events)
-        evt = final_events(i,:);
-        patch([evt.start_time evt.end_time evt.end_time evt.start_time], ...
-              [ylim_vals(1) ylim_vals(1) ylim_vals(2) ylim_vals(2)], ...
-              'red', 'FaceAlpha', 0.3, 'EdgeColor', 'none');
+    % Panel 2: Pit Volume and Formation Gas
+    ax2 = subplot(6, 1, 2);
+    plot_shaded_dual_panel(ax2, time, data.PitVolume, 'Pit Volume', 'Pit Volume (m^3)', ...
+        data.Gas, 'Gas', 'Gas (%)', conn_intervals, event_intervals, ...
+        col_blue, col_orange, col_conn_shade, col_evt_shade);
+    title(ax2, 'Pit Volume and Formation Gas', ...
+        'FontSize', 11, 'FontWeight', 'bold');
+
+    % Panel 3: Standpipe Pressure and Surface Torque
+    ax3 = subplot(6, 1, 3);
+    plot_shaded_dual_panel(ax3, time, data.SPP, 'SPP', 'SPP (bar)', ...
+        data.Torque, 'Torque', 'Torque (kN\cdotm)', conn_intervals, event_intervals, ...
+        col_blue, col_orange, col_conn_shade, col_evt_shade);
+    title(ax3, 'Standpipe Pressure (SPP) and Surface Torque', ...
+        'FontSize', 11, 'FontWeight', 'bold');
+
+    % Panel 4: Weight on Bit and Hookload
+    ax4 = subplot(6, 1, 4);
+    plot_shaded_dual_panel(ax4, time, data.WOB, 'WOB', 'WOB (t)', ...
+        data.Hookload, 'Hookload', 'Hookload (t)', conn_intervals, event_intervals, ...
+        col_blue, col_orange, col_conn_shade, col_evt_shade);
+    title(ax4, 'Weight on Bit (WOB) and Hookload', ...
+        'FontSize', 11, 'FontWeight', 'bold');
+
+    % Panel 5: ECD vs Pore Pressure and Fracture Gradient
+    ax5 = subplot(6, 1, 5);
+    % Compute clean y-limits before drawing background shading
+    all_dens = [ECD(:); data.PorePressure(:); data.FractureGradient(:)];
+    all_dens = all_dens(isfinite(all_dens));
+    d_min = min(all_dens);
+    d_max = max(all_dens);
+    d_pad = max(0.06, 0.12 * (d_max - d_min));
+    yl_ecd = [floor((d_min - d_pad) * 20) / 20, ceil((d_max + d_pad) * 20) / 20];
+
+    hold(ax5, 'on');
+    ylim(ax5, yl_ecd);
+    apply_interval_shading(ax5, conn_intervals, col_conn_shade, 0.45, 'Connection', true);
+    apply_interval_shading(ax5, event_intervals, col_evt_shade, 0.22, 'Diagnostic Event', true);
+    plot(ax5, time, ECD, '-', 'Color', col_blue, 'LineWidth', 1.8, 'DisplayName', 'ECD');
+    plot(ax5, time, data.PorePressure, '--', 'Color', col_green, 'LineWidth', 1.4, 'DisplayName', 'Pore Pressure');
+    plot(ax5, time, data.FractureGradient, '--', 'Color', col_red, 'LineWidth', 1.4, 'DisplayName', 'Fracture Gradient');
+    hold(ax5, 'off');
+    xlim(ax5, [time(1), time(end)]);
+    ylabel(ax5, 'Density (g/cm^3)', 'FontSize', 10);
+    title(ax5, 'Equivalent Circulating Density (ECD), Pore Pressure, and Fracture Gradient', ...
+        'FontSize', 11, 'FontWeight', 'bold');
+    legend(ax5, 'Location', 'northeast', 'NumColumns', 2, 'FontSize', 8.5);
+    grid(ax5, 'on');
+
+    % Panel 6: Cuttings Load and Pack-off Index
+    ax6 = subplot(6, 1, 6);
+    plot_shaded_dual_panel(ax6, time, cuttings_load, 'Cuttings Load', 'Cuttings Load (m^3)', ...
+        packoff_index, 'Pack-off Index', 'Pack-off Index (-)', conn_intervals, event_intervals, ...
+        col_blue, col_orange, col_conn_shade, col_evt_shade);
+    yyaxis(ax6, 'right');
+    hold(ax6, 'on');
+    plot(ax6, [time(1), time(end)], [1.0, 1.0], '--', 'Color', col_red, 'LineWidth', 1.2, ...
+        'DisplayName', 'Pack-off Threshold (1.0)');
+    yl_po = ylim(ax6);
+    ylim(ax6, [min(0, yl_po(1)), max(1.15, yl_po(2))]);
+    hold(ax6, 'off');
+    xlabel(ax6, 'Time', 'FontSize', 10);
+    title(ax6, 'Annular Cuttings Load and Pack-off Index', ...
+        'FontSize', 11, 'FontWeight', 'bold');
+
+    sgtitle(fig1, 'Drilling Diagnostics Time Series (Shaded: Connections & Diagnostic Events)', ...
+        'FontSize', 13, 'FontWeight', 'bold');
+
+    fig_handles.timeseries = fig1;
+
+    %% Figure 2: Diagnostic Event Risk Score and Class Timeline
+    fig2 = figure('Position', [100, 100, 1200, 720], 'Visible', 'off', 'Color', 'w');
+
+    if ~isempty(final_events) && istable(final_events) && height(final_events) > 0
+        canonical_classes = {'kick', 'losses', 'packoff', 'stuck'};
+        class_colors = [ ...
+            0.84, 0.19, 0.15; ... % kick (red)
+            0.12, 0.47, 0.71; ... % losses (blue)
+            0.95, 0.56, 0.05; ... % packoff (amber)
+            0.49, 0.18, 0.56];    % stuck (purple)
+
+        % Subplot 1: Risk Score bars across full simulation window
+        ax_r1 = subplot(2, 1, 1);
+        hold(ax_r1, 'on');
+        ylim(ax_r1, [0, 112]);
+        apply_interval_shading(ax_r1, conn_intervals, col_conn_shade, 0.30, 'Connection', false);
+
+        bar_min_half_width = hours(1.25);
+        for i = 1:height(final_events)
+            evt = final_events(i, :);
+            cls_idx = find(strcmp(canonical_classes, char(evt.event_type(1))), 1, 'first');
+            if isempty(cls_idx)
+                bar_col = [0.40, 0.40, 0.40];
+            else
+                bar_col = class_colors(cls_idx, :);
+            end
+
+            t_start = evt.start_time;
+            t_end = evt.end_time;
+            t_mid = t_start + (t_end - t_start) / 2;
+            half_w = max(bar_min_half_width, (t_end - t_start) / 2);
+
+            patch(ax_r1, [t_mid - half_w, t_mid + half_w, t_mid + half_w, t_mid - half_w], ...
+                [0, 0, evt.risk_score, evt.risk_score], bar_col, ...
+                'FaceAlpha', 0.85, 'EdgeColor', bar_col * 0.65, 'LineWidth', 1.0, ...
+                'HandleVisibility', 'off');
+
+            text(ax_r1, t_mid, min(106, evt.risk_score + 2.5), ...
+                sprintf('%.1f (%s)', evt.risk_score, char(evt.event_type(1))), ...
+                'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', ...
+                'FontSize', 9, 'FontWeight', 'bold', 'Color', [0.15, 0.15, 0.15]);
+        end
+
+        plot(ax_r1, [time(1), time(end)], [40, 40], ':', 'Color', [0.45, 0.45, 0.45], ...
+            'LineWidth', 1.0, 'DisplayName', 'Medium Threshold (40)');
+        plot(ax_r1, [time(1), time(end)], [65, 65], '--', 'Color', [0.85, 0.45, 0.10], ...
+            'LineWidth', 1.0, 'DisplayName', 'High Threshold (65)');
+        plot(ax_r1, [time(1), time(end)], [80, 80], '--', 'Color', [0.80, 0.15, 0.15], ...
+            'LineWidth', 1.1, 'DisplayName', 'Critical Threshold (80)');
+        hold(ax_r1, 'off');
+
+        xlim(ax_r1, [time(1), time(end)]);
+        ylabel(ax_r1, 'Risk Score (0-100)', 'FontSize', 10);
+        title(ax_r1, 'Diagnostic Event Risk Score Timeline', 'FontSize', 12, 'FontWeight', 'bold');
+        legend(ax_r1, 'Location', 'southoutside', 'Orientation', 'horizontal', 'FontSize', 8.5);
+        grid(ax_r1, 'on');
+
+        % Subplot 2: Canonical Diagnostic Event intervals
+        ax_r2 = subplot(2, 1, 2);
+        hold(ax_r2, 'on');
+        ylim(ax_r2, [0.4, numel(canonical_classes) + 0.6]);
+        apply_interval_shading(ax_r2, conn_intervals, col_conn_shade, 0.35, 'Connection', true);
+
+        for i = 1:height(final_events)
+            evt = final_events(i, :);
+            cls_idx = find(strcmp(canonical_classes, char(evt.event_type(1))), 1, 'first');
+            if isempty(cls_idx)
+                continue;
+            end
+            t_start = evt.start_time;
+            t_end = max(evt.end_time, evt.start_time + dt);
+            y_lo = cls_idx - 0.25;
+            y_hi = cls_idx + 0.25;
+
+            patch(ax_r2, [t_start, t_end, t_end, t_start], [y_lo, y_lo, y_hi, y_hi], ...
+                class_colors(cls_idx, :), 'FaceAlpha', 0.85, ...
+                'EdgeColor', class_colors(cls_idx, :) * 0.6, 'LineWidth', 1.0, ...
+                'HandleVisibility', 'off');
+        end
+        hold(ax_r2, 'off');
+
+        xlim(ax_r2, [time(1), time(end)]);
+        yticks(ax_r2, 1:numel(canonical_classes));
+        yticklabels(ax_r2, canonical_classes);
+        ylabel(ax_r2, 'Canonical Event Class', 'FontSize', 10);
+        xlabel(ax_r2, 'Time', 'FontSize', 10);
+        title(ax_r2, 'Detected Diagnostic Event Intervals by Canonical Class', ...
+            'FontSize', 12, 'FontWeight', 'bold');
+        legend(ax_r2, 'Location', 'northeast', 'FontSize', 8.5);
+        grid(ax_r2, 'on');
+    else
+        ax_empty = axes(fig2);
+        text(ax_empty, 0.5, 0.5, 'No Diagnostic Events detected', ...
+            'HorizontalAlignment', 'center', 'VerticalAlignment', 'middle', ...
+            'FontSize', 14, 'FontWeight', 'bold', 'Color', [0.25, 0.25, 0.25]);
+        title(ax_empty, 'Diagnostic Event Risk Timeline', 'FontSize', 12, 'FontWeight', 'bold');
+        axis(ax_empty, 'off');
+    end
+
+    fig_handles.risk_timeline = fig2;
+
+    fprintf('    Diagnostic plots generated successfully\n');
+end
+
+function plot_shaded_dual_panel(ax, time, y_left, left_name, left_label, ...
+    y_right, right_name, right_label, conn_intervals, event_intervals, ...
+    col_left, col_right, col_conn, col_evt)
+% Plot a dual y-axis time-series panel with Connection & Diagnostic Event shading behind curves.
+    yyaxis(ax, 'left');
+    h_probe = plot(ax, time, y_left);
+    yl_left = ylim(ax);
+    delete(h_probe);
+    ylim(ax, yl_left);
+
+    apply_interval_shading(ax, conn_intervals, col_conn, 0.45, 'Connection', false);
+    apply_interval_shading(ax, event_intervals, col_evt, 0.18, 'Diagnostic Event', false);
+
+    hold(ax, 'on');
+    plot(ax, time, y_left, '-', 'Color', col_left, 'LineWidth', 1.6, 'DisplayName', left_name);
+    hold(ax, 'off');
+    ylabel(ax, left_label, 'FontSize', 10);
+    ax.YColor = col_left;
+
+    yyaxis(ax, 'right');
+    plot(ax, time, y_right, '-', 'Color', col_right, 'LineWidth', 1.1, 'DisplayName', right_name);
+    ylabel(ax, right_label, 'FontSize', 10);
+    ax.YColor = col_right;
+
+    xlim(ax, [time(1), time(end)]);
+    grid(ax, 'on');
+end
+
+function intervals = mask_to_time_intervals(time, mask, dt)
+    intervals = datetime.empty(0, 2);
+    if isempty(mask) || ~any(mask)
+        return;
+    end
+    transitions = diff([false; mask(:); false]);
+    starts = find(transitions == 1);
+    ends = find(transitions == -1) - 1;
+    n_seg = numel(starts);
+    intervals = NaT(n_seg, 2);
+    half_dt = dt / 2;
+    for k = 1:n_seg
+        t1 = max(time(1), time(starts(k)) - half_dt);
+        t2 = min(time(end), time(ends(k)) + half_dt);
+        if t2 <= t1
+            t2 = t1 + dt;
+        end
+        intervals(k, 1) = t1;
+        intervals(k, 2) = t2;
     end
 end
 
-ylabel('Плотность (г/см³ экв)', 'FontSize', 10);
-xlabel('Время', 'FontSize', 10);
-title('ECD, поровое давление и градиент гидроразрыва', 'FontSize', 12);
-legend('Location', 'best');
-grid on;
-hold off;
-
-% Подграфик 6: Cuttings Load и Pack-off Index
-subplot(6,1,6);
-yyaxis left
-plot(time, cuttings_load, 'b-', 'LineWidth', 1.5);
-ylabel('Cuttings Load', 'FontSize', 10);
-yyaxis right
-plot(time, packoff_index, 'r-', 'LineWidth', 1);
-hold on;
-plot([time(1), time(end)], [1.0, 1.0], 'r--', 'LineWidth', 1.5);
-hold off;
-ylabel('Pack-off Index', 'FontSize', 10);
-xlabel('Время', 'FontSize', 10);
-title('Загрузка шлама и индекс риска прихвата', 'FontSize', 12);
-grid on;
-
-fig_handles.timeseries = fig1;
-
-%% График 2: Risk Timeline
-fig2 = figure('Position', [100, 100, 1200, 700], 'Visible', 'off');
-
-if ~isempty(final_events)
-    subplot(2,1,1);
-    bar(final_events.start_time, final_events.risk_score, 'FaceColor', [0.8 0.2 0.2]);
-    ylabel('Risk Score', 'FontSize', 10);
-    title('Уровень риска обнаруженных осложнений', 'FontSize', 12);
-    grid on;
-    ylim([0 100]);
-    
-    subplot(2,1,2);
-    event_types = categorical(final_events.event_type);
-    bar(final_events.start_time, double(event_types), 'FaceColor', [0.2 0.5 0.8]);
-    ylabel('Тип осложнения', 'FontSize', 10);
-    xlabel('Время', 'FontSize', 10);
-    title('Типы обнаруженных осложнений', 'FontSize', 12);
-    grid on;
-    
-    unique_types = categories(event_types);
-    yticks(1:length(unique_types));
-    yticklabels(unique_types);
-else
-    text(0.5, 0.5, 'Осложнения не обнаружены', ...
-         'HorizontalAlignment', 'center', 'FontSize', 14);
-    axis off;
+function intervals = events_to_time_intervals(final_events, dt)
+    intervals = datetime.empty(0, 2);
+    if isempty(final_events) || ~istable(final_events) || height(final_events) == 0
+        return;
+    end
+    n_evt = height(final_events);
+    intervals = NaT(n_evt, 2);
+    for k = 1:n_evt
+        t1 = final_events.start_time(k);
+        t2 = final_events.end_time(k);
+        if t2 <= t1
+            t2 = t1 + dt;
+        end
+        intervals(k, 1) = t1;
+        intervals(k, 2) = t2;
+    end
 end
 
-fig_handles.risk_timeline = fig2;
+function apply_interval_shading(ax, intervals, face_color, face_alpha, label_name, show_in_legend)
+    if isempty(intervals)
+        return;
+    end
 
-fprintf('    Графики построены успешно\n');
+    yl = ylim(ax);
+    ylim(ax, yl);
+    was_held = ishold(ax);
+    hold(ax, 'on');
 
+    n_int = size(intervals, 1);
+    for k = 1:n_int
+        t1 = intervals(k, 1);
+        t2 = intervals(k, 2);
+        if show_in_legend && k == 1
+            patch(ax, [t1, t2, t2, t1], [yl(1), yl(1), yl(2), yl(2)], ...
+                face_color, 'FaceAlpha', face_alpha, 'EdgeColor', 'none', ...
+                'DisplayName', label_name, 'HandleVisibility', 'on');
+        else
+            patch(ax, [t1, t2, t2, t1], [yl(1), yl(1), yl(2), yl(2)], ...
+                face_color, 'FaceAlpha', face_alpha, 'EdgeColor', 'none', ...
+                'HandleVisibility', 'off');
+        end
+    end
+
+    if ~was_held
+        hold(ax, 'off');
+    end
 end

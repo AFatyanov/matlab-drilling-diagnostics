@@ -46,19 +46,19 @@ function results = run_diagnostics_pipeline(config, opts)
 
     % Step 1: Formation model
     if opts.verbose
-        fprintf('[1/12] Generating formation model...\n');
+        fprintf('[1/13] Generating formation model...\n');
     end
     formations = generate_formation_model();
 
     % Step 2: Synthetic drilling data
     if opts.verbose
-        fprintf('[2/12] Generating synthetic drilling data...\n');
+        fprintf('[2/13] Generating synthetic drilling data...\n');
     end
     drilling_data = generate_synthetic_drilling(config, formations);
 
     % Step 3: Connection detection
     if opts.verbose
-        fprintf('[3/12] Detecting pipe connections...\n');
+        fprintf('[3/13] Detecting pipe connections...\n');
     end
     [conn_mask, conn_table] = detect_connections(drilling_data);
 
@@ -155,7 +155,7 @@ function results = run_diagnostics_pipeline(config, opts)
     if opts.verbose
         fprintf('[13/13] Generating summary report...\n');
     end
-    report_text = generate_report(drilling_data, final_events, conn_table, complications);
+    report_text = generate_report(drilling_data, final_events, conn_table, complications, evaluation);
 
     % Assemble pipeline results struct
     results = struct();
@@ -186,7 +186,7 @@ function results = run_diagnostics_pipeline(config, opts)
     results.output_dir = '';
     results.timestamp = datetime('now');
 
-    % Step 12: Persist outputs to disk (optional)
+    % Persist outputs to disk (optional)
     if opts.write_outputs
         results.output_dir = opts.output_dir;
         write_pipeline_outputs(results, opts.output_dir, opts.verbose);
