@@ -128,12 +128,10 @@ function report_text = generate_report(drilling_data, final_events, conn_table, 
             report{end+1} = sprintf('  Start Time: %s', char(datetime(evt.start_time, 'Format', 'yyyy-MM-dd HH:mm')));
             report{end+1} = sprintf('  End Time:   %s', char(datetime(evt.end_time, 'Format', 'yyyy-MM-dd HH:mm')));
             report{end+1} = sprintf('  Start MD:   %.1f m', evt.start_md);
-            report{end+1} = sprintf('  Risk Score: %.1f/100', evt.risk_score);
+            report{end+1} = sprintf('  Risk Score: %.1f/100 (%s)', evt.risk_score, char(evt.severity(1)));
             report{end+1} = sprintf('  Confidence: %s', char(evt.confidence_level(1)));
             if ismember('severity_score', final_events.Properties.VariableNames)
-                report{end+1} = sprintf('  Severity:   %s (%.2f)', char(evt.severity(1)), evt.severity_score);
-            else
-                report{end+1} = sprintf('  Severity:   %s', char(evt.severity(1)));
+                report{end+1} = sprintf('  Severity:   %.2f', evt.severity_score);
             end
             report{end+1} = sprintf('  Explanation: %s', char(evt.explanation(1)));
             report{end+1} = '';

@@ -101,9 +101,9 @@ classdef OutputsAndLocalizationTest < matlab.unittest.TestCase
                 'plot_diagnostics(results.drilling_data, results.features_data, ' ...
                 'results.final_events, results.conn_mask, results.ECD, ' ...
                 'results.cuttings_load, results.packoff_index, results.MSE)']);
-            [warn_msg, ~] = lastwarn;
+            [warn_msg, warn_id] = lastwarn;
 
-            testCase.verifyEmpty(warn_msg, ...
+            testCase.verifyTrue(isempty(warn_msg) || isHeadlessGraphicsWarning(warn_msg, warn_id), ...
                 sprintf('Unexpected warning in plot_diagnostics: %s', warn_msg));
             testCase.verifyEmpty(regexp(plot_log, '[\x{0400}-\x{04FF}]', 'once'), ...
                 'plot_diagnostics console output must contain zero Cyrillic characters.');
@@ -171,9 +171,9 @@ classdef OutputsAndLocalizationTest < matlab.unittest.TestCase
             ctrl_figs = plot_diagnostics(ctrl_res.drilling_data, ctrl_res.features_data, ...
                 ctrl_res.final_events, ctrl_res.conn_mask, ctrl_res.ECD, ...
                 ctrl_res.cuttings_load, ctrl_res.packoff_index, ctrl_res.MSE);
-            [ctrl_warn, ~] = lastwarn;
+            [ctrl_warn, ctrl_warn_id] = lastwarn;
 
-            testCase.verifyEmpty(ctrl_warn, ...
+            testCase.verifyTrue(isempty(ctrl_warn) || isHeadlessGraphicsWarning(ctrl_warn, ctrl_warn_id), ...
                 sprintf('Unexpected warning in Control Scenario plot_diagnostics: %s', ctrl_warn));
             assertFigureHasNoCyrillic(testCase, ctrl_figs.timeseries, 'control_timeseries');
             assertFigureHasNoCyrillic(testCase, ctrl_figs.risk_timeline, 'control_risk_timeline');
@@ -200,8 +200,8 @@ classdef OutputsAndLocalizationTest < matlab.unittest.TestCase
 
             lastwarn('');
             results = run_diagnostics_pipeline(config, opts);
-            [warn_msg, ~] = lastwarn;
-            testCase.verifyEmpty(warn_msg, ...
+            [warn_msg, warn_id] = lastwarn;
+            testCase.verifyTrue(isempty(warn_msg) || isHeadlessGraphicsWarning(warn_msg, warn_id), ...
                 sprintf('Unexpected warning during full 8-artifact export: %s', warn_msg));
 
             expected_files = { ...
@@ -314,4 +314,10 @@ function s = get_text_str(obj)
     else
         s = char(string(raw));
     end
+end
+
+function tf = isHeadlessGraphicsWarning(warn_msg, warn_id)
+% Allow MATLAB's benign software-OpenGL fallback warning on headless CI runners.
+    tf = contains(warn_id, 'OpenGL', 'IgnoreCase', true) || ...
+         contains(warn_msg, 'Graphics acceleration hardware is unavailable', 'IgnoreCase', true);
 end

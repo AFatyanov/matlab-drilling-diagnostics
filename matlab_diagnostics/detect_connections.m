@@ -76,12 +76,17 @@ end
 merged_ends(end+1) = ends(end);
 
 %% Build Connection interval summary table
+if n >= 2
+    dt_minutes = minutes(median(diff(drilling_data.time)));
+else
+    dt_minutes = 15;
+end
 n_conn = length(merged_starts);
 conn_table = table();
 conn_table.start_idx = merged_starts(:);
 conn_table.end_idx = merged_ends(:);
 conn_table.duration_points = conn_table.end_idx - conn_table.start_idx + 1;
-conn_table.duration_min = conn_table.duration_points * 15;
+conn_table.duration_min = conn_table.duration_points * dt_minutes;
 conn_table.start_md = data.MD(merged_starts);
 conn_table.start_time = drilling_data.time(merged_starts);
 
