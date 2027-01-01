@@ -1,3 +1,8 @@
+> **Status Notice (Historical Design Proposal):** This document is preserved as historical design context from an earlier upgrade proposal. For the authoritative domain vocabulary and accepted architecture implemented in `v0.2.0`, see [GLOSSARY.md](../GLOSSARY.md) and the accepted Architecture Decision Records:
+> - [ADR-0001: Single-Pass Pipeline and Ground-Truth Isolation](adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)
+> - [ADR-0002: Scenario Perturbations Over Fixed-Window Symptom Injection](adr/0002-scenario-perturbations-over-symptom-injection.md)
+> - [ADR-0003: Offline Batch Segmentation and MATLAB-Only Support](adr/0003-offline-batch-segmentation-and-matlab-only.md)
+
 # Technical Specification: Physics-Driven Drilling Diagnostics Upgrade
 
 ## 1. Purpose

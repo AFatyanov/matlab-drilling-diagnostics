@@ -1,219 +1,239 @@
-# MATLAB Drilling Diagnostics Tool
+# MATLAB Drilling Diagnostics
 
-Профессиональный MATLAB-инструмент для моделирования и диагностики осложнений при бурении нефтегазовых скважин.
+A physics-informed synthetic benchmark and offline/batch MATLAB research prototype for simulating downhole drilling complications and evaluating a three-level diagnostic pipeline.
 
-## Обзор
+> **Scope & Compatibility:** This repository is a **synthetic benchmark and offline/batch research prototype** written in core MATLAB (**R2020a or newer**, zero external toolboxes). It is **not** compatible with GNU Octave and is **not** real-time WITSML or production rig monitoring software.
 
-Система автоматической диагностики осложнений бурения на основе трёхуровневого анализа временных рядов параметров буровой установки. Инструмент генерирует синтетические данные, моделирует развитие осложнений и обнаруживает их с помощью комбинированного подхода: эвристики + инженерные расчёты + статистические методы.
+## Overview
 
-**Ключевые результаты:**
-- Обнаружение 4 типов осложнений: kick, mud losses, pack-off, stuck pipe
-- Точность детекции: stuck pipe 88%, losses 80%, packoff 71%, kick 61%
-- Фильтрация ложных срабатываний на соединениях свечей
-- Полная автономность: без внешних библиотек, только стандартный MATLAB
+`matlab-drilling-diagnostics` generates deterministic 5-day synthetic drilling time series (480 samples at 15-minute resolution across 15 surface and wellbore channels), computes simplified wellbore hydraulics, hole cleaning, and Teale's (1965) Mechanical Specific Energy (`MSE`), triggers physical downhole **Complications** from engineering criteria, and evaluates a three-level **Diagnostic Event** pipeline strictly isolated from simulator ground truth.
 
-## Теоретическая база
+Key capabilities in `v0.2.0`:
 
-### Физика осложнений бурения
+- **Deterministic, callable pipeline:** `run_diagnostics_pipeline(config, opts)` with explicit RNG seeding (`config.simulation.random_seed`) and in-memory or custom-directory execution.
+- **Physical Scenario Perturbations & Control Scenario:** Configurable physical formation/operating perturbations drive wellbore state across engineering thresholds to trigger all four canonical classes (`kick`, `losses`, `packoff`, `stuck`), while disabling perturbations (`enable_perturbations = false`) runs a nominal **Control Scenario** for false-positive verification ([ADR-0002](docs/adr/0002-scenario-perturbations-over-symptom-injection.md)).
+- **Strict ground-truth isolation:** Diagnostic modules recompute `ECD`, `Cuttings Load`, `Pack-off Index`, and `MSE` strictly from post-response observed surface data, estimate `Severity` solely from observable features, and isolate ground-truth comparison inside `evaluate_detections.m` ([ADR-0001](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)).
+- **Planned Connection masking:** Planned pipe **Connections** (binary rig state: *Drilling* vs *Connection*) are detected and excluded from baselines and detectors to suppress connection-induced false positives.
+- **Zero-toolbox MATLAB + automated test suite:** Runs headlessly in core MATLAB R2020a+ with 7 `matlab.unittest` suites and GitHub Actions CI ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)).
 
-Осложнения при бурении возникают при нарушении баланса между гидравлическим давлением столба бурового раствора и пластовым давлением. Ключевые параметры:
+## Architecture
 
-**ECD (Equivalent Circulating Density)** — эквивалентная плотность циркуляции, учитывающая гидравлические потери в кольцевом пространстве:
+The workflow executes as a single-pass offline/batch pipeline ([ADR-0001](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)):
 
+```text
+get_default_config -> generate_formation_model -> generate_synthetic_drilling
+        |
+        v
+detect_connections (Drilling vs Connection mask)
+        |
+        v
+[Simulation Stage]  calculate_hydraulics -> calculate_hole_cleaning -> calculate_mse
+        |
+        v
+trigger_complications (ground truth) -> apply_sensor_response (observed channels)
+        |
+        v
+[Diagnostic Stage - Ground-Truth Isolated]
+calculate_hydraulics -> calculate_hole_cleaning -> calculate_mse (recomputed from observed data)
+        |
+        v
+calculate_diagnostic_features -> Level 1 / Level 2 / Level 3 batch detectors
+        |
+        v
+aggregate_detections (canonical Diagnostic Events + observable Severity + Risk Score [0-100])
+        |
+        +--> evaluate_detections (post-diagnosis offline Evaluation Metrics vs ground truth)
+        +--> plot_diagnostics + generate_report + 8-artifact export
 ```
-ECD = MW + ΔP_annular / (g × h)
-```
 
-**Pressure Margin** — запас давления относительно критических границ:
+### Three-Level Detection & Risk Scoring
 
-```
-Overbalance = ECD - Pore Pressure  (риск kick при отрицательных значениях)
-Underbalance = Fracture Gradient - ECD  (риск losses при отрицательных значениях)
-```
+All three detectors run offline/batch contiguous-segment extraction (`extract_event_segments.m`) using thresholds from `get_default_config.m` ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)):
 
-### Типы осложнений
+- **Level 1 (`detect_events_level1.m`):** Heuristic rules on observable surface channels (Pit Volume trend, Gas, SPP deviation, Torque z-score, ROP, Hookload overpull).
+- **Level 2 (`detect_events_level2.m`):** Engineering margin and hole-cleaning checks (`ECD - Pore Pressure`, `Fracture Gradient - ECD`, `Pack-off Index`, stuck-pipe risk index).
+- **Level 3 (`detect_events_level3.m`):** Multi-signal statistical voting (z-scores, trends, MSE ratio).
+- **Aggregation (`aggregate_detections.m`):** Transitively merges overlapping **Detections** of the same canonical class (`kick`, `losses`, `packoff`, `stuck`), estimates observable **Severity** in `[0, 1]` from `features_data` alone, and computes weighted **Risk Score** in `[0, 100]` (`weights = [0.25, 0.40, 0.20, 0.15]` for `[L1, L2, L3, Severity]`).
 
-**1. Kick (газонефтеводопроявление)**
-- **Причина:** ECD < Pore Pressure → приток пластового флюида
-- **Признаки:** рост Pit Volume, рост Gas, рост SPP, снижение Mud Weight
-- **Риск:** выброс, потеря контроля над скважиной
+> **Important Distinction:** **Risk Score** (`[0, 100]`) measures aggregate observable evidence intensity and detector agreement; it is **not** detection accuracy. Offline validation performance is reported strictly through post-diagnosis **Evaluation Metrics** (`TP`, `FP`, `FN`, `Precision`, `Recall`, `F1`) from `evaluate_detections.m`. See [GLOSSARY.md](GLOSSARY.md).
 
-**2. Mud Losses (поглощение бурового раствора)**
-- **Причина:** ECD > Fracture Gradient → уход раствора в пласт
-- **Признаки:** падение Pit Volume, падение SPP, рост ROP
-- **Риск:** обрушение ствола, потеря циркуляции
+## Diagnostic Figures
 
-**3. Pack-off (затяжки/посадки)**
-- **Причина:** накопление шлама, обрушение стенок, сужение ствола
-- **Признаки:** рост SPP, рост Torque, падение ROP, снижение Flow Rate
-- **Риск:** прихват колонны
+Generated directly in headless MATLAB R2025a from the default Perturbed Scenario (`random_seed = 42`, `enable_perturbations = true`):
 
-**4. Stuck Pipe (прихват колонны)**
-- **Причина:** механическое заклинивание, дифференциальный прихват
-- **Признаки:** ROP = 0, аномальный рост Hookload и Torque
-- **Риск:** потеря оборудования, sidetrack
+### Drilling Diagnostics Time Series
 
-### Трёхуровневая архитектура диагностики
+![Drilling Diagnostics Time Series](docs/images/diagnostic_timeseries.png)
 
-**Уровень 1: Эвристики** — простые пороговые правила для быстрого обнаружения очевидных признаков. Confidence: 0.6-0.8.
+*Six-panel overview of observed drilling signals, recomputed `ECD` vs. Pore Pressure and Fracture Gradient, and Annular Cuttings Load / Pack-off Index. Light-gray bands mark detected pipe **Connections**; translucent red bands mark aggregated **Diagnostic Events**.*
 
-**Уровень 2: Инженерные расчёты** — анализ ECD margins, pressure trends, комбинированные правила. Confidence: 0.7-0.9.
+### Diagnostic Event Risk Timeline
 
-**Уровень 3: Статистика** — Z-score анализ, тренды, адаптивные базовые линии. Confidence: 0.6-0.85.
+![Diagnostic Event Risk Timeline](docs/images/risk_timeline.png)
 
-**Агрегация:** объединение результатов с весами L1:0.3, L2:0.5, L3:0.2 → итоговый risk score (0-100).
+*Top: **Risk Score** (`0–100`) per detected **Diagnostic Event** with Medium (40), High (65), and Critical (80) thresholds. Bottom: Detected event intervals by canonical class (`kick`, `losses`, `packoff`, `stuck`) with shaded **Connection** intervals.*
 
-### Фильтрация соединений свечей
+## Reproducible Benchmark Results (MATLAB R2025a)
 
-Критическая проблема: при наращивании свечей (connections) параметры падают до нуля, вызывая ложные срабатывания. Решение:
+The tables below are reproduced deterministically by running `run_diagnostics_pipeline` in MATLAB R2025a with `config.simulation.random_seed = 42` and post-diagnosis 1-to-1 interval-overlap matching (`tolerance = +/- 2 steps = +/- 30 min`).
+
+### Perturbed Scenario (`enable_perturbations = true`, `random_seed = 42`)
+
+**Detected Diagnostic Events:**
+
+| Event Type | Start Time | End Time | Start MD (m) | Risk Score | Confidence | Severity |
+|------------|------------|----------|--------------|------------|------------|----------|
+| `kick` | 2026-06-01 16:45 | 2026-06-01 20:00 | 2349.9 | 93.1 / 100 (critical) | high | 1.00 |
+| `losses` | 2026-06-02 16:45 | 2026-06-02 20:00 | 2847.2 | 82.7 / 100 (critical) | high | 0.68 |
+| `packoff` | 2026-06-03 18:45 | 2026-06-03 21:00 | 3369.2 | 86.6 / 100 (critical) | high | 0.80 |
+| `stuck` | 2026-06-04 16:00 | 2026-06-04 19:00 | 3773.1 | 90.2 / 100 (critical) | high | 0.95 |
+
+**Post-Diagnosis Evaluation Metrics (Perturbed Scenario, `seed = 42`):**
+
+| Canonical Class | TP | FP | FN | Precision | Recall | F1 |
+|-----------------|----|----|----|-----------|--------|----|
+| `kick` | 1 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| `losses` | 1 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| `packoff` | 1 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| `stuck` | 1 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| **OVERALL (micro)** | **4** | **0** | **0** | **1.000** | **1.000** | **1.000** |
+
+### Control Scenario (`enable_perturbations = false`, `random_seed = 42`)
+
+Nominal drilling with 10 planned pipe **Connections** and zero triggered **Complications**:
+
+| Canonical Class | TP | FP | FN | Precision | Recall | F1 |
+|-----------------|----|----|----|-----------|--------|----|
+| `kick` | 0 | 0 | 0 | 0.000 | 0.000 | 0.000 |
+| `losses` | 0 | 0 | 0 | 0.000 | 0.000 | 0.000 |
+| `packoff` | 0 | 0 | 0 | 0.000 | 0.000 | 0.000 |
+| `stuck` | 0 | 0 | 0 | 0.000 | 0.000 | 0.000 |
+| **OVERALL (micro)** | **0** | **0** | **0** | **0.000** | **0.000** | **0.000** |
+
+*Note: Zero-division cases (no positives and no predictions) report `0.000` by convention so all metrics remain finite; the key Control Scenario verification criterion is **`FP = 0`** across all levels (`L1 = 0`, `L2 = 0`, `L3 = 0`). These synthetic benchmark metrics demonstrate internal pipeline consistency and must not be interpreted as field-validated accuracy on real rig data.*
+
+## Quick Start
+
+### Requirements
+
+- **MATLAB R2020a or newer** (tested on MATLAB R2025a)
+- **Zero external toolboxes** (core MATLAB only; headless `-batch` execution supported)
+- **GNU Octave is not supported** ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md))
+
+### 1. Single-Command Full Run (writes to `output/`)
 
 ```matlab
-[conn_mask, conn_table] = detect_connections(drilling_data);
-% Маска передаётся во все детекторы
-events_L1 = detect_events_level1(drilling_data, features_data, conn_mask);
-```
-
-Алгоритм детекции соединений:
-1. Определение точек где ROP < 0.5 AND WOB < 1.0
-2. Расширение маски на переходные процессы
-3. Слияние близких интервалов (gap < 1 часа)
-4. Применение маски для исключения ложных событий
-
-## Результаты диагностики
-
-### Визуализация временных рядов
-
-![Diagnostic Timeseries](docs/images/diagnostic_timeseries.png)
-
-*График показывает 5 ключевых параметров бурения: MD/ROP, Pit Volume/Gas, SPP/Torque, WOB/Hookload, ECD vs PP/FG. Красные области — обнаруженные осложнения.*
-
-### Timeline рисков
-
-![Risk Timeline](docs/images/risk_timeline.png)
-
-*Верхний график: risk score по времени. Нижний график: типы осложнений. Stuck pipe (точка 420-450) обнаружен всеми тремя детекторами с уверенностью 88%.*
-
-### Таблица обнаруженных событий
-
-| Тип | Время начала | Глубина (м) | Risk Score | Confidence | Severity |
-|-----|-------------|-------------|------------|------------|----------|
-| Kick | 02.06 15:45 | 2190.1 | 61/100 | 61% | severe |
-| Losses | 02.06 18:30 | 2203.9 | 80/100 | 80% | critical |
-| Pack-off | 02.06 00:30 | 2116.4 | 71/100 | 71% | severe |
-| Stuck | 05.06 10:00 | 2511.0 | 88/100 | 88% | critical |
-
-## Возможности
-
-- **Генерация синтетических данных**: 15 параметров бурения с физическими корреляциями и авторегрессионным шумом
-- **Моделирование осложнений**: нелинейное развитие по фазам (начало → развитие → стабилизация)
-- **Трёхуровневая диагностика**: эвристики + инженерные расчёты + статистика
-- **Фильтрация соединений**: автоматическое исключение ложных срабатываний при наращивании
-- **Полный цикл**: от генерации данных до визуализации и экспорта результатов
-- **Обработка ошибок**: try-catch блоки для надёжного сохранения файлов
-
-## Быстрый старт
-
-```matlab
-cd matlab_diagnostics
+addpath('matlab_diagnostics');
 run_full_diagnostics
 ```
 
-Одна команда запускает весь pipeline: генерация → детекция соединений → моделирование осложнений → расчёт признаков → трёхуровневая диагностика → агрегация → визуализация → экспорт.
+### 2. Callable Pipeline API (Perturbed & Control Scenarios)
 
-## Структура проекта
+```matlab
+addpath('matlab_diagnostics');
 
+% Perturbed Scenario in memory (no files written)
+cfg = get_default_config();
+cfg.simulation.random_seed = 42;
+opts = struct('write_outputs', false, 'generate_plots', false, 'verbose', true);
+results = run_diagnostics_pipeline(cfg, opts);
+disp(results.evaluation.per_type);
+
+% Control Scenario (verify zero false positives on nominal drilling)
+ctrl_cfg = get_default_config();
+ctrl_cfg.scenario.enable_perturbations = false;
+ctrl_results = run_diagnostics_pipeline(ctrl_cfg, opts);
+assert(ctrl_results.evaluation.overall.FP == 0);
+
+% Export all 8 artifacts to a custom directory
+export_opts = struct('write_outputs', true, 'output_dir', tempdir, 'generate_plots', true);
+run_diagnostics_pipeline(cfg, export_opts);
 ```
+
+### 3. Run the Automated Test Suite
+
+Interactive MATLAB:
+
+```matlab
+addpath('matlab_diagnostics');
+results = runtests('tests');
+disp(table(results));
+assertSuccess(results);
+```
+
+Headless CLI (macOS / Linux):
+
+```bash
+matlab -batch "addpath('matlab_diagnostics'); lastwarn(''); res = runtests('tests'); [w, ~] = lastwarn; disp(table(res)); assertSuccess(res); assert(isempty(w), ['Unexpected warning: ' w]);"
+```
+
+## Exported Artifacts
+
+When `opts.write_outputs = true`, the pipeline writes 8 artifacts to `opts.output_dir` (default `output/`):
+
+| Artifact | Description |
+|----------|-------------|
+| `raw_drilling_data.csv` | Post-response observed drilling time series (`480` samples × `15` parameters + `Time`) |
+| `diagnostic_features.csv` | Computed observable engineering, physical, statistical, and composite diagnostic features |
+| `detected_events.csv` | Table of aggregated canonical **Diagnostic Events** with `Risk Score`, `Severity`, and explanations |
+| `drilling_diagnostics_results.mat` | Complete MATLAB `results` struct (excluding figure handles), including `evaluation` |
+| `diagnostic_summary.txt` | Formatted English text summary report including Scenario Mode and `Evaluation Metric` table |
+| `diagnostic_timeseries.png` | Six-panel diagnostic time-series figure with shaded **Connection** and **Diagnostic Event** intervals |
+| `risk_timeline.png` | **Risk Score** and canonical event-class timeline figure |
+| `events_for_web.json` | JSON serialization of detected **Diagnostic Events** |
+
+## Repository Structure
+
+```text
 matlab_diagnostics/
-├── run_full_diagnostics.m          # Единый скрипт запуска (142 строки)
-├── generate_synthetic_drilling.m   # Генерация данных с корреляциями (158 строк)
-├── detect_connections.m            # Детекция соединений свечей (85 строк)
-├── inject_complications.m          # Моделирование осложнений (190 строк)
-├── calculate_diagnostic_features.m # Расчёт 18 признаков (195 строк)
-├── detect_events_level1.m          # Эвристики (150 строк)
-├── detect_events_level2.m          # Инженерные расчёты (180 строк)
-├── detect_events_level3.m          # Статистические методы (190 строк)
-├── aggregate_detections.m          # Агрегация результатов (160 строк)
-├── plot_diagnostics.m              # Визуализация (190 строк)
-├── generate_report.m               # Текстовый отчёт (150 строк)
-└── save_results.m                  # Экспорт файлов (180 строк)
+├── run_full_diagnostics.m           # Single-command CLI/script entry point
+├── run_diagnostics_pipeline.m       # Callable, deterministic 13-step single-pass pipeline
+├── get_default_config.m             # Centralized simulation, physics, detector, risk & eval config
+├── generate_formation_model.m       # Synthetic geological formation table (lithology & gradients)
+├── generate_synthetic_drilling.m    # Synthetic drilling generator with Scenario Perturbations
+├── detect_connections.m             # Planned pipe Connection masking (Drilling vs Connection)
+├── calculate_hydraulics.m           # Annular velocity, friction/cuttings pressure loss, ECD
+├── calculate_hole_cleaning.m        # Annular Cuttings Load, cleaning efficiency, Pack-off Index
+├── calculate_mse.m                  # Teale (1965) axial + rotational Mechanical Specific Energy
+├── trigger_complications.m          # Physical Complication trigger engine (simulator ground truth)
+├── apply_sensor_response.m          # Physically signed surface sensor responses
+├── calculate_diagnostic_features.m  # NaN-safe rolling baselines, z-scores, trends, risk indices
+├── extract_event_segments.m         # Offline/batch contiguous-segment extraction helper
+├── detect_events_level1.m           # Level 1 heuristic rule detector
+├── detect_events_level2.m           # Level 2 engineering margin & hole-cleaning detector
+├── detect_events_level3.m           # Level 3 statistical multi-signal voting detector
+├── aggregate_detections.m           # Ground-truth-free transitive merging & Risk Score aggregation
+├── evaluate_detections.m            # Isolated post-diagnosis 1-to-1 interval-overlap evaluator
+├── plot_diagnostics.m               # Publication-ready headless English figures
+└── generate_report.m                # English diagnostic & Evaluation Metric summary report
+
+tests/
+├── PhysicsModelsTest.m              # Analytical MSE, hydraulics MD/TVD separation, hole cleaning
+├── ControlScenarioTest.m            # Initial hookload buoyancy, stationary pit noise, nominal run
+├── ComplicationsPerturbationsTest.m # Trigger criteria, sensor directions, configurable profiles
+├── DetectorsAndIsolationTest.m      # NaN safety, ground-truth isolation, post-response physics
+├── EvaluationMetricsTest.m          # Tolerance boundaries, 1-to-1 greedy matching, stuck mapping
+├── PipelineSmokeTest.m              # In-memory execution, seed determinism, custom output dir
+└── OutputsAndLocalizationTest.m     # Zero Cyrillic, report metrics, plot legends, 8-artifact check
 ```
 
-**Всего:** 1990 строк чистого MATLAB кода в 12 модулях.
+## Documentation & Governance
 
-## Выходные файлы
+- [GLOSSARY.md](GLOSSARY.md) — Canonical domain vocabulary (Distinguishing `Complication`, `Detection`, `Diagnostic Event`, `Risk Score`, and `Evaluation Metric`)
+- Architecture Decision Records:
+  - [ADR-0001: Single-Pass Pipeline and Ground-Truth Isolation](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)
+  - [ADR-0002: Scenario Perturbations Over Fixed-Window Symptom Injection](docs/adr/0002-scenario-perturbations-over-symptom-injection.md)
+  - [ADR-0003: Offline Batch Segmentation and MATLAB-Only Support](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow, testing standards, and PR expectations
+- [SECURITY.md](SECURITY.md) — Security reporting policy and scope
+- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.2.0` and earlier `v1.0.0` demonstrator)
+- [LICENSE](LICENSE) — MIT License
 
-Все результаты сохраняются в `output/`:
+## Limitations & Out of Scope
 
-| Файл | Размер | Описание |
-|------|--------|----------|
-| `raw_drilling_data.csv` | 180K | 480 точек × 15 параметров |
-| `diagnostic_features.csv` | 232K | 18 диагностических признаков |
-| `detected_events.csv` | 4K | Таблица обнаруженных осложнений |
-| `drilling_diagnostics_results.mat` | 128K | Полный MATLAB workspace |
-| `diagnostic_summary.txt` | 8K | Текстовый отчёт на русском |
-| `diagnostic_timeseries.png` | 256K | График временных рядов |
-| `risk_timeline.png` | 60K | График risk score |
-| `events_for_web.json` | 4K | JSON для web-интеграции |
-
-## Параметры бурения
-
-**Геометрия:** MD (Measured Depth), TVD (True Vertical Depth)
-
-**Механика:** ROP (Rate of Penetration), WOB (Weight on Bit), RPM (Rotary Speed), Torque, Hookload
-
-**Гидравлика:** SPP (Standpipe Pressure), FlowRate, MudWeight, ECD (Equivalent Circulating Density)
-
-**Геология:** PorePressure, FractureGradient
-
-**Мониторинг:** PitVolume, Gas
-
-## Физические корреляции
-
-**Drill-off model:**
-```
-ROP = k × WOB^a × RPM^b × lithology_factor
-k = 0.015, a = 0.8, b = 0.6
-```
-
-**Torque:**
-```
-Torque = c × WOB × (RPM/base_rpm)^d + noise
-c = 0.8, d = 0.5
-```
-
-**SPP:**
-```
-SPP = base_spp × (FlowRate/base_flow)^e × (1 + MD/f) + noise
-e = 1.8, f = 10000
-```
-
-**Авторегрессионный шум:**
-```
-noise(t) = 0.7 × noise(t-1) + 0.3 × random_noise
-```
-
-## Требования
-
-- MATLAB R2020a или новее
-- Стандартные функции (без внешних библиотек и toolbox'ов)
-- Работает в headless режиме (без GUI)
-
-## Ограничения и направления развития
-
-**Текущие ограничения:**
-1. Синтетические данные не учитывают все реальные факторы
-2. Пороговые значения требуют калибровки на реальных данных
-3. Модель не учитывает геологические осложнения (wellbore instability)
-4. Отсутствует машинное обучение для адаптации
-5. Детекторы настроены для обнаружения, а не прогнозирования
-
-**Направления развития:**
-1. Калибровка на реальных данных конкретной скважины
-2. Добавление ML-моделей (Random Forest, LSTM) для повышения точности
-3. Расширение типов осложнений (tight hole, wellbore instability)
-4. Real-time режим обработки данных
-5. Интеграция с rigspace-pro web-интерфейсом
-
-## Лицензия
-
-MIT
+1. **Synthetic data only:** All benchmark runs use simplified synthetic trajectories and empirical hydraulics coefficients; thresholds must be calibrated against real well logs before field deployment.
+2. **Offline/batch processing:** Detectors operate on complete time-series arrays (15-minute sampling) rather than real-time streaming WITSML feeds.
+3. **Single-pass non-coupled simulation:** Cuttings accumulation and ECD changes do not dynamically feed back into ROP or torque inside a coupled step-by-step solver ([ADR-0001](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)).
+4. **Binary rig-state model:** Rig operations are modeled strictly as *Drilling* vs. *Connection*; tripping, reaming, cementing, and BHA-specific states are not modeled.
+5. **No machine learning or forecasting:** Detectors identify ongoing anomaly intervals using transparent heuristic, engineering, and statistical rules rather than predictive ML models.
+6. **MATLAB only:** Requires MATLAB R2020a+; GNU Octave is explicitly out of scope ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)).
