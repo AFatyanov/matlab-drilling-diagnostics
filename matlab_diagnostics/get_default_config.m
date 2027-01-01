@@ -28,11 +28,16 @@ function config = get_default_config()
     config.refs.FlowRate = 1800;                  % л/мин
     config.refs.ROP = 25;                         % м/ч
     config.refs.HSI = 2.0;                        % HP/in²
+    config.refs.PitVolume = 50;                   % base pit volume [m^3]
+
+    % Scenario toggle (Control Scenario when enable_perturbations is false)
+    config.scenario.enable_perturbations = true;
     
     % Пороговые значения осложнений
     config.thresholds.kick_margin = 0.03;         % г/см³
     config.thresholds.loss_margin = 0.03;         % г/см³
-    config.thresholds.packoff_index = 10.0;       % порог загрузки шлама (увеличен)
+    config.thresholds.cuttings_capacity_m3 = 1.5; % Cuttings Capacity Threshold [m^3]
+    config.thresholds.packoff_index = 1.0;        % dimensionless Pack-off Index threshold
     config.thresholds.stuck_index = 1.0;
     config.thresholds.diff_stick_margin = 0.15;   % г/см³
     
@@ -44,10 +49,10 @@ function config = get_default_config()
     config.physics.steel_density_equiv = 7.85;    % г/см³
     config.physics.pipe_weight_per_m = 0.025;     % тонн/м
     config.physics.base_bha_weight = 10;          % тонн
-    config.physics.k_hyd = 0.08;                  % гидравлический коэффициент
-    config.physics.k_cuttings = 0.02;             % коэффициент шлама
-    config.physics.rho_scale = 0.098;             % для ECD в г/см³
-    config.physics.k_transport = 0.5;             % коэффициент транспорта (уменьшен для реалистичности)
+    config.physics.k_hyd = 0.005;                 % annular friction coefficient [bar / (m * (m/s)^1.8)]
+    config.physics.k_cuttings = 0.002;            % cuttings pressure loss coefficient [bar / (m^3 * m)]
+    config.physics.rho_scale = 0.0980665;         % hydrostatic pressure gradient [bar / ((g/cm^3) * m)]
+    config.physics.k_transport = 0.015;           % dimensionless cuttings transport concentration factor
     config.physics.mse_coeff = 120 * pi;          % для MSE
     config.physics.k_influx = 2.5;                % коэффициент притока
     config.physics.k_loss = 3.0;                  % коэффициент поглощения

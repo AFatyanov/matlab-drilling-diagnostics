@@ -78,7 +78,7 @@ function results = run_diagnostics_pipeline(config, opts)
 
     drilling_data.data.ECD = ECD;
 
-    [MSE, ~, ~] = calculate_mse(drilling_data, config);
+    [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config);
 
     % Step 5: Physical complication triggers
     if opts.verbose
@@ -157,6 +157,8 @@ function results = run_diagnostics_pipeline(config, opts)
     results.packoff_index = packoff_index;
     results.cuttings_pressure_loss = cuttings_pressure_loss;
     results.MSE = MSE;
+    results.mse_axial = mse_axial;
+    results.mse_rotational = mse_rotational;
     results.report_text = report_text;
     results.fig_handles = fig_handles;
     results.output_dir = '';

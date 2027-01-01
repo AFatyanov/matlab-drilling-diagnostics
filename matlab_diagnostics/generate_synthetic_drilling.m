@@ -58,6 +58,19 @@ function drilling_data = generate_synthetic_drilling(config, formations)
     hole_area = pi/4 * config.geometry.hole_diameter_m^2;
     bit_area = pi/4 * config.geometry.bit_diameter_m^2;
     
+    % Scenario toggle (Control Scenario runs nominal drilling when false)
+    enable_perturbations = true;
+    if isfield(config, 'scenario') && isfield(config.scenario, 'enable_perturbations') && ...
+            ~isempty(config.scenario.enable_perturbations)
+        enable_perturbations = logical(config.scenario.enable_perturbations);
+    end
+
+    pit_base = 50.0;
+    if isfield(config, 'refs') && isfield(config.refs, 'PitVolume') && ...
+            ~isempty(config.refs.PitVolume)
+        pit_base = config.refs.PitVolume;
+    end
+
     % Начальная глубина
     MD(1) = config.simulation.start_md;
     TVD(1) = MD(1) * 0.95;
@@ -146,28 +159,28 @@ function drilling_data = generate_synthetic_drilling(config, formations)
             SPP(i) = SPP(i) + noise_spp;
         end
         
-        % Hookload: вес колонны минус WOB
+        % Mud Weight with slow depth trend (computed before Hookload so i=1 uses valid buoyancy)
+        MudWeight(i) = config.fluid.mud_weight_base + MD(i)/5000 * 0.05 + randn() * 0.008;
+
+        % Hookload: buoyant drillstring weight minus WOB during drilling
         string_weight = config.physics.base_bha_weight + MD(i) * config.physics.pipe_weight_per_m;
-        buoyancy = 1 - MudWeight(max(1,i-1)) / config.physics.steel_density_equiv;
+        buoyancy = 1 - MudWeight(i) / config.physics.steel_density_equiv;
         if is_connection
             Hookload(i) = string_weight * buoyancy * (1.0 + rand() * 0.05);
         else
             Hookload(i) = string_weight * buoyancy - WOB(i) + randn() * 1.5;
         end
         
-        % Mud Weight с медленным трендом по глубине
-        MudWeight(i) = config.fluid.mud_weight_base + MD(i)/5000 * 0.05 + randn() * 0.008;
-        
-        % ECD: упрощённый расчёт (будет уточнён в calculate_hydraulics)
+        % ECD: initial approximation (refined in calculate_hydraulics)
         annular_pressure_equiv = SPP(i) / 200 * 0.05;
         ECD(i) = MudWeight(i) + annular_pressure_equiv;
         
-        % Pit Volume: авторегрессионный шум
+        % Pit Volume: stationary mean-reverting AR(1) baseline noise around base volume
         if i == 1
-            PitVolume(i) = 50;
+            PitVolume(i) = pit_base;
         else
-            noise_pit = noise_memory * noise_pit + (1-noise_memory) * randn() * 0.15;
-            PitVolume(i) = PitVolume(i-1) + noise_pit;
+            noise_pit = noise_memory * noise_pit + (1 - noise_memory) * randn() * 0.15;
+            PitVolume(i) = pit_base + noise_pit;
         end
         
         % Gas: базовый уровень + газовый потенциал пласта
@@ -183,6 +196,7 @@ function drilling_data = generate_synthetic_drilling(config, formations)
                                SPP, FlowRate, MudWeight, ECD, PitVolume, ...
                                Gas, PorePressure, FractureGradient);
     drilling_data.formations = formations;
+    drilling_data.scenario = struct('enable_perturbations', enable_perturbations);
     drilling_data.complications_ground_truth = table();
     
     fprintf('    Параметры: MD от %.1f до %.1f м\n', min(MD), max(MD));
