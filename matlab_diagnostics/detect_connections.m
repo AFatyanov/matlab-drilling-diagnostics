@@ -11,10 +11,16 @@ function [conn_mask, conn_table] = detect_connections(drilling_data)
 data = drilling_data.data;
 n = height(data);
 
-%% Первичная маска "бурение остановлено"
-% Соединение = ROP близок к нулю И нет нагрузки на долото
-is_drilling = data.ROP > 0.5 & data.WOB > 1.0;
-conn_mask = ~is_drilling;
+%% Primary mask for planned pipe Connections
+% Planned Connection combines stopped drilling/rotation with reduced pump flow,
+% avoiding false masking of non-connection stationary or stuck-pipe regimes.
+flow_ref = max(data.FlowRate);
+if flow_ref > 0
+    is_low_flow = data.FlowRate < (0.6 * flow_ref);
+else
+    is_low_flow = true(n, 1);
+end
+conn_mask = (data.ROP <= 0.5) & (data.WOB <= 1.0) & (data.RPM <= 5.0) & is_low_flow;
 
 %% Расширение маски: захват переходных процессов
 % При соединении сначала снимается WOB, потом поднимается колонна,

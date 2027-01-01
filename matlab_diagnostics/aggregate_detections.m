@@ -84,8 +84,8 @@ for t = 1:length(unique_types)
             for c = 1:height(complications)
                 comp = complications(c, :);
                 if contains(comp.type{1}, merged_type) && ...
-                   comp.start_time{1} >= merged_start && ...
-                   comp.start_time{1} <= merged_end
+                   comp.start_time >= merged_start && ...
+                   comp.start_time <= merged_end
                     phys_severity = comp.severity / 100;
                     break;
                 end
