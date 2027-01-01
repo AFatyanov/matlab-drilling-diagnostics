@@ -1,85 +1,171 @@
 # MATLAB Drilling Diagnostics
 
-A physics-informed synthetic benchmark and offline/batch MATLAB research prototype for simulating downhole drilling complications and evaluating a three-level diagnostic pipeline.
+[![MATLAB CI](https://github.com/AFatyanov/matlab-drilling-diagnostics/actions/workflows/matlab-ci.yml/badge.svg?branch=main)](https://github.com/AFatyanov/matlab-drilling-diagnostics/actions/workflows/matlab-ci.yml)
+[![MATLAB R2020a or newer](https://img.shields.io/badge/MATLAB-R2020a%2B-0076A8)](#quick-start)
+[![Latest release](https://img.shields.io/github/v/release/AFatyanov/matlab-drilling-diagnostics)](https://github.com/AFatyanov/matlab-drilling-diagnostics/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-247A50)](LICENSE)
 
-> **Scope & Compatibility:** This repository is a **synthetic benchmark and offline/batch research prototype** written in core MATLAB (**R2020a or newer**, zero external toolboxes). It is **not** compatible with GNU Octave and is **not** real-time WITSML or production rig monitoring software.
+**A physics-informed, open-source MATLAB benchmark for detecting drilling complications in synthetic data.**
 
-## Overview
+How can you tell a kick from a change in routine drilling operations? Simulate five days of drilling, inspect the signals around each event, and compare the detections with the simulator's event log. The benchmark covers **kicks, lost circulation, pack-off, and stuck pipe**.
 
-`matlab-drilling-diagnostics` generates deterministic 5-day synthetic drilling time series (480 samples at 15-minute resolution across 15 surface and wellbore channels), computes simplified wellbore hydraulics, hole cleaning, and Teale's (1965) Mechanical Specific Energy (`MSE`), triggers physical downhole **Complications** from engineering criteria, and evaluates a three-level **Diagnostic Event** pipeline strictly isolated from simulator ground truth.
+[Quick start](#quick-start) · [Engineering models](#engineering-models) · [Benchmark results](#benchmark-results) · [Research opportunities](#research-opportunities) · [Citation](#citation)
 
-Key capabilities in `v0.2.0`:
+![Risk scores and detection intervals for a kick, lost circulation, pack-off, and stuck pipe over five simulated days](docs/images/risk_timeline.png)
 
-- **Deterministic, callable pipeline:** `run_diagnostics_pipeline(config, opts)` with explicit RNG seeding (`config.simulation.random_seed`) and in-memory or custom-directory execution.
-- **Physical Scenario Perturbations & Control Scenario:** Configurable physical formation/operating perturbations drive wellbore state across engineering thresholds to trigger all four canonical classes (`kick`, `losses`, `packoff`, `stuck`), while disabling perturbations (`enable_perturbations = false`) runs a nominal **Control Scenario** for false-positive verification ([ADR-0002](docs/adr/0002-scenario-perturbations-over-symptom-injection.md)).
-- **Strict ground-truth isolation:** Diagnostic modules recompute `ECD`, `Cuttings Load`, `Pack-off Index`, and `MSE` strictly from post-response observed surface data, estimate `Severity` solely from observable features, and isolate ground-truth comparison inside `evaluate_detections.m` ([ADR-0001](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)).
-- **Planned Connection masking:** Planned pipe **Connections** (binary rig state: *Drilling* vs *Connection*) are detected and excluded from baselines and detectors to suppress connection-induced false positives.
-- **Zero-toolbox MATLAB + automated test suite:** Runs headlessly in core MATLAB R2020a+ with 7 `matlab.unittest` suites and GitHub Actions CI ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)).
+*The reference run detects four events. The upper panel shows the Risk Score for each event, with thresholds at 40, 65, and 80. The lower panel shows when each event was detected. Gray bands mark planned pipe connections.*
+
+> **Scope** — This offline research prototype uses synthetic data. Its results describe controlled simulations. Field use would require calibration and independent validation on real well data.
+
+## Why this project?
+
+Labeled drilling records can be hard to share. Drawing on 15 years of industry experience, Anton Fatyanov developed this project to make specialized drilling knowledge accessible through open code and reproducible experiments. You can trace a change in formation properties through the simulated sensor response to the rule that raised an alert, without needing proprietary well logs.
+
+- **Drilling engineers** can relate changes in pit volume, standpipe pressure, and torque to downhole conditions.
+- **Researchers and data scientists** can compare detection rules against known event intervals and measure false alarms on a control run.
+- **Educators and students** can change one operating parameter at a time and inspect the resulting pressure margins and drilling signals.
+
+## Quick start
+
+Use **MATLAB R2020a or later** with no additional toolboxes. The examples below were tested in R2025a. GNU Octave is unsupported.
+
+Download and extract the [latest release](https://github.com/AFatyanov/matlab-drilling-diagnostics/releases/latest) or clone the repository. Set the MATLAB current folder to the repository root.
+
+### Run the benchmark in memory
+
+```matlab
+addpath('matlab_diagnostics');
+results = run_diagnostics_pipeline();
+disp(results.evaluation.overall);
+```
+
+The default run uses `config.simulation.random_seed = 42` and generates **480 samples at 15-minute intervals across 15 channels**. Expect `TP = 4`, `FP = 0`, and `FN = 0`. Inspect `results.final_events` for event times and explanations, or `results.evaluation.per_type` for class-level metrics. This call leaves the results in memory and writes no files.
+
+### Generate figures and reports
+
+```matlab
+addpath('matlab_diagnostics');
+run_full_diagnostics
+```
+
+This script closes open figures and writes [eight files](#exported-artifacts) to `output/`. Open `diagnostic_timeseries.png` to inspect the signals or `diagnostic_summary.txt` to read the event report.
+
+### Compare with a control run
+
+Keep the seed fixed and disable only the physical scenario perturbations. Planned pipe connections remain in both runs. Check whether the detector raises any false alarms during nominal drilling.
+
+```matlab
+addpath('matlab_diagnostics');
+cfg = get_default_config();
+cfg.simulation.random_seed = 42;
+opts = struct('write_outputs', false, 'generate_plots', false, 'verbose', true);
+results = run_diagnostics_pipeline(cfg, opts);
+disp(results.evaluation.per_type);
+
+ctrl_cfg = cfg;
+ctrl_cfg.scenario.enable_perturbations = false;
+ctrl_results = run_diagnostics_pipeline(ctrl_cfg, opts);
+assert(isempty(ctrl_results.complications));
+assert(ctrl_results.evaluation.overall.FP == 0);
+```
+
+<details>
+<summary>Export the perturbed run to a separate directory</summary>
+
+Reuse `cfg` from the example above. The pipeline creates the directory if needed.
+
+```matlab
+export_opts = struct('write_outputs', true, 'output_dir', tempname, 'generate_plots', true);
+exported = run_diagnostics_pipeline(cfg, export_opts);
+disp(exported.output_dir);
+```
+
+</details>
+
+## Engineering models
+
+The simulator changes formation or operating conditions. Engineering criteria determine when a Complication occurs. The sensor model then modifies the simulated measurements. This lets you inspect the chain of evidence for each class.
+
+| Complication | Simulated conditions | Signals to inspect |
+|---|---|---|
+| Kick (`kick`) | Formation pressure exceeds circulating pressure | Pit gain, rising gas, falling standpipe pressure |
+| Lost circulation (`losses`) | Circulating pressure exceeds the fracture limit | Pit loss and falling standpipe pressure |
+| Pack-off (`packoff`) | Cuttings accumulation restricts flow | Rising torque and standpipe pressure, falling penetration rate |
+| Stuck pipe (`stuck`) | Mechanical obstruction or differential sticking | Increased hookload and torque, loss of penetration |
+
+### From measurements to diagnostic features
+
+| Model | What it computes |
+|---|---|
+| [Wellbore hydraulics](matlab_diagnostics/calculate_hydraulics.m) | Annular velocity, friction and cuttings pressure losses, and equivalent circulating density (ECD). Friction uses measured depth (MD), while the ECD conversion uses true vertical depth (TVD). |
+| [Hole cleaning](matlab_diagnostics/calculate_hole_cleaning.m) | Cuttings load, cleaning efficiency, and a pack-off index |
+| [Mechanical specific energy](matlab_diagnostics/calculate_mse.m) | Axial and rotational energy per unit rock volume in MPa using [Teale's formulation](#scientific-reference). MSE is undefined outside active drilling. |
+| [Diagnostic features](matlab_diagnostics/calculate_diagnostic_features.m) | Pressure margins, rolling baselines, trends, z-scores, and composite risk indices |
+
+The diagnostic inputs include simulated surface measurements and formation information. The model expresses `PorePressure` and `FractureGradient` as equivalent densities (g/cm³) so they can be compared with ECD. For example, the loss detector can combine a low fracture margin with a falling pit volume. The detectors have no access to the simulator's event labels.
 
 ## Architecture
 
-The workflow executes as a single-pass offline/batch pipeline ([ADR-0001](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)):
-
-```text
-get_default_config -> generate_formation_model -> generate_synthetic_drilling
-        |
-        v
-detect_connections (Drilling vs Connection mask)
-        |
-        v
-[Simulation Stage]  calculate_hydraulics -> calculate_hole_cleaning -> calculate_mse
-        |
-        v
-trigger_complications (ground truth) -> apply_sensor_response (observed channels)
-        |
-        v
-[Diagnostic Stage - Ground-Truth Isolated]
-calculate_hydraulics -> calculate_hole_cleaning -> calculate_mse (recomputed from observed data)
-        |
-        v
-calculate_diagnostic_features -> Level 1 / Level 2 / Level 3 batch detectors
-        |
-        v
-aggregate_detections (canonical Diagnostic Events + observable Severity + Risk Score [0-100])
-        |
-        +--> evaluate_detections (post-diagnosis offline Evaluation Metrics vs ground truth)
-        +--> plot_diagnostics + generate_report + 8-artifact export
+```mermaid
+flowchart TD
+    A[Formation and operating conditions] --> B[Synthetic drilling data]
+    B --> C[Identify connections and compute wellbore physics]
+    C --> D[Trigger simulated complications]
+    D --> E[Apply sensor responses]
+    E --> F[Recompute physics and extract features]
+    F --> G[Level 1 - Heuristic rules]
+    F --> H[Level 2 - Engineering checks]
+    F --> I[Level 3 - Statistical voting]
+    G --> J[Merge detections and score events]
+    H --> J
+    I --> J
+    J --> K[Evaluate detected events]
+    D -. Ground truth .-> K
+    J --> L[Plots and event exports]
+    K --> M[Summary report]
 ```
 
-### Three-Level Detection & Risk Scoring
+The [callable pipeline](matlab_diagnostics/run_diagnostics_pipeline.m) processes the full time series in one pass. After the sensor response, it recomputes ECD, cuttings load, the pack-off index, and MSE. Planned connections are excluded from detector baselines and event detection. The evaluator compares the final events with the simulator log only after detection.
 
-All three detectors run offline/batch contiguous-segment extraction (`extract_event_segments.m`) using thresholds from `get_default_config.m` ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)):
+### Three detection levels
 
-- **Level 1 (`detect_events_level1.m`):** Heuristic rules on observable surface channels (Pit Volume trend, Gas, SPP deviation, Torque z-score, ROP, Hookload overpull).
-- **Level 2 (`detect_events_level2.m`):** Engineering margin and hole-cleaning checks (`ECD - Pore Pressure`, `Fracture Gradient - ECD`, `Pack-off Index`, stuck-pipe risk index).
-- **Level 3 (`detect_events_level3.m`):** Multi-signal statistical voting (z-scores, trends, MSE ratio).
-- **Aggregation (`aggregate_detections.m`):** Transitively merges overlapping **Detections** of the same canonical class (`kick`, `losses`, `packoff`, `stuck`), estimates observable **Severity** in `[0, 1]` from `features_data` alone, and computes weighted **Risk Score** in `[0, 100]` (`weights = [0.25, 0.40, 0.20, 0.15]` for `[L1, L2, L3, Severity]`).
+All three detectors use [configurable thresholds](matlab_diagnostics/get_default_config.m) and [extract contiguous event intervals](matlab_diagnostics/extract_event_segments.m).
 
-> **Important Distinction:** **Risk Score** (`[0, 100]`) measures aggregate observable evidence intensity and detector agreement; it is **not** detection accuracy. Offline validation performance is reported strictly through post-diagnosis **Evaluation Metrics** (`TP`, `FP`, `FN`, `Precision`, `Recall`, `F1`) from `evaluate_detections.m`. See [GLOSSARY.md](GLOSSARY.md).
+| Level | Evidence used |
+|---|---|
+| [1 · Heuristic rules](matlab_diagnostics/detect_events_level1.m) | Pit volume trends, gas, standpipe pressure (SPP) deviations, torque z-scores, rate of penetration (ROP), and hookload overpull |
+| [2 · Engineering checks](matlab_diagnostics/detect_events_level2.m) | ECD relative to pore pressure and fracture gradient, the pack-off index, and stuck-pipe risk |
+| [3 · Statistical voting](matlab_diagnostics/detect_events_level3.m) | Agreement across multiple signals, including z-scores, trends, and changes in MSE relative to its baseline |
 
-## Diagnostic Figures
+[Aggregation](matlab_diagnostics/aggregate_detections.m) merges overlapping detections of the same class, including chains of overlaps. It estimates Severity on a 0–1 scale from diagnostic features. The default **Risk Score** weights mean confidence at levels 1, 2, and 3 by 25%, 40%, and 20%, respectively, and Severity by 15%.
 
-Generated directly in headless MATLAB R2025a from the default Perturbed Scenario (`random_seed = 42`, `enable_perturbations = true`):
+The 0–100 Risk Score ranks the strength of the evidence for an event. The default thresholds are 40 (medium), 65 (high), and 80 (critical). A score of 90 does **not** imply a 90% probability. Detection quality is measured separately using precision, recall, and F1. See the [glossary](GLOSSARY.md) for definitions.
 
-### Drilling Diagnostics Time Series
+## Benchmark results
 
-![Drilling Diagnostics Time Series](docs/images/diagnostic_timeseries.png)
+Both figures and the detailed tables below use MATLAB R2025a and seed `42`. The perturbed run has **one simulated event per class**. The control run has **10 planned connections and no simulated complications**. These small synthetic examples check pipeline behavior and cannot establish accuracy on independent field data.
 
-*Six-panel overview of observed drilling signals, recomputed `ECD` vs. Pore Pressure and Fracture Gradient, and Annular Cuttings Load / Pack-off Index. Light-gray bands mark detected pipe **Connections**; translucent red bands mark aggregated **Diagnostic Events**.*
+| Scenario | Reference events | True positives | False positives | Missed events |
+|---|---:|---:|---:|---:|
+| Perturbations enabled | 4 | 4 | 0 | 0 |
+| Control | 0 | 0 | 0 | 0 |
 
-### Diagnostic Event Risk Timeline
+Repeating both runs with seeds `7` and `99` produced the same event counts in each scenario. Changing the seed varies the synthetic signals while keeping the scenario design fixed.
 
-![Diagnostic Event Risk Timeline](docs/images/risk_timeline.png)
+[Evaluation](matlab_diagnostics/evaluate_detections.m) matches intervals of the same class one-to-one using a greedy algorithm. The default tolerance allows a gap of up to two samples (30 minutes) between intervals. Mechanical and differential sticking both map to `stuck`. The metrics count **events**. They do not measure how precisely the detector locates the start of an event.
 
-*Top: **Risk Score** (`0–100`) per detected **Diagnostic Event** with Medium (40), High (65), and Critical (80) thresholds. Bottom: Detected event intervals by canonical class (`kick`, `losses`, `packoff`, `stuck`) with shaded **Connection** intervals.*
+**Example from the reference run.** On June 3, the simulated pack-off began at 18:15 and detection began at 18:45. Both intervals ended at 21:00. They overlap, so the evaluator counts a true positive despite the 30-minute difference in onset. Compare `results.complications` with `results.final_events` to examine timing.
 
-## Reproducible Benchmark Results (MATLAB R2025a)
+![Six time-series panels comparing drilling signals, ECD and formation limits, cuttings load, and the pack-off index](docs/images/diagnostic_timeseries.png)
 
-The tables below are reproduced deterministically by running `run_diagnostics_pipeline` in MATLAB R2025a with `config.simulation.random_seed = 42` and post-diagnosis 1-to-1 interval-overlap matching (`tolerance = +/- 2 steps = +/- 30 min`).
+*Gray bands mark pipe connections. Red bands mark detected events. Compare the pressure margins with the pit volume around the second event to investigate lost circulation.*
+
+<details>
+<summary>Detected events and per-class metrics for seed 42</summary>
 
 ### Perturbed Scenario (`enable_perturbations = true`, `random_seed = 42`)
 
-**Detected Diagnostic Events:**
+**Detected events**
 
 | Event Type | Start Time | End Time | Start MD (m) | Risk Score | Confidence | Severity |
 |------------|------------|----------|--------------|------------|------------|----------|
@@ -88,7 +174,7 @@ The tables below are reproduced deterministically by running `run_diagnostics_pi
 | `packoff` | 2026-06-03 18:45 | 2026-06-03 21:00 | 3369.2 | 86.6 / 100 (critical) | high | 0.80 |
 | `stuck` | 2026-06-04 16:00 | 2026-06-04 19:00 | 3773.1 | 90.2 / 100 (critical) | high | 0.95 |
 
-**Post-Diagnosis Evaluation Metrics (Perturbed Scenario, `seed = 42`):**
+**Event-level metrics**
 
 | Canonical Class | TP | FP | FN | Precision | Recall | F1 |
 |-----------------|----|----|----|-----------|--------|----|
@@ -100,7 +186,7 @@ The tables below are reproduced deterministically by running `run_diagnostics_pi
 
 ### Control Scenario (`enable_perturbations = false`, `random_seed = 42`)
 
-Nominal drilling with 10 planned pipe **Connections** and zero triggered **Complications**:
+All three levels reported zero detections during nominal drilling.
 
 | Canonical Class | TP | FP | FN | Precision | Recall | F1 |
 |-----------------|----|----|----|-----------|--------|----|
@@ -110,49 +196,24 @@ Nominal drilling with 10 planned pipe **Connections** and zero triggered **Compl
 | `stuck` | 0 | 0 | 0 | 0.000 | 0.000 | 0.000 |
 | **OVERALL (micro)** | **0** | **0** | **0** | **0.000** | **0.000** | **0.000** |
 
-*Note: Zero-division cases (no positives and no predictions) report `0.000` by convention so all metrics remain finite; the key Control Scenario verification criterion is **`FP = 0`** across all levels (`L1 = 0`, `L2 = 0`, `L3 = 0`). These synthetic benchmark metrics demonstrate internal pipeline consistency and must not be interpreted as field-validated accuracy on real rig data.*
+With no actual or predicted events, the evaluator returns `0.000` for undefined precision, recall, and F1 to keep the output finite. The meaningful control check is **FP = 0** at each level and after aggregation.
 
-## Quick Start
+</details>
 
-### Requirements
+## Research opportunities
 
-- **MATLAB R2020a or newer** (tested on MATLAB R2025a)
-- **Zero external toolboxes** (core MATLAB only; headless `-batch` execution supported)
-- **GNU Octave is not supported** ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md))
+- **Threshold sensitivity.** Vary a detection threshold in [`get_default_config.m`](matlab_diagnostics/get_default_config.m) while holding the scenario fixed. Track changes in recall and false alarms.
+- **Robustness.** Extend the scenarios with missing samples or different sensor noise levels. Measure how the estimated event boundaries shift.
+- **Alternative detectors.** Compare a new rule or data-driven model with the three reference levels. Keep `results.complications` separate from detector inputs and use [the same event matching procedure](matlab_diagnostics/evaluate_detections.m).
+- **Model uncertainty.** Investigate how uncertainty in formation gradients and hydraulic coefficients affects the pressure window and detection outcomes.
 
-### 1. Single-Command Full Run (writes to `output/`)
+These are proposed experiments. When reporting results, record the release or commit, MATLAB version, seed, scenario settings, and matching tolerance.
 
-```matlab
-addpath('matlab_diagnostics');
-run_full_diagnostics
-```
+## Testing and reproducibility
 
-### 2. Callable Pipeline API (Perturbed & Control Scenarios)
+Seven `matlab.unittest` suites cover the physical models, scenario generation, detector isolation, evaluation, reproducibility, and exported files. [MATLAB CI](https://github.com/AFatyanov/matlab-drilling-diagnostics/actions/workflows/matlab-ci.yml) runs the tests on pushes and pull requests.
 
-```matlab
-addpath('matlab_diagnostics');
-
-% Perturbed Scenario in memory (no files written)
-cfg = get_default_config();
-cfg.simulation.random_seed = 42;
-opts = struct('write_outputs', false, 'generate_plots', false, 'verbose', true);
-results = run_diagnostics_pipeline(cfg, opts);
-disp(results.evaluation.per_type);
-
-% Control Scenario (verify zero false positives on nominal drilling)
-ctrl_cfg = get_default_config();
-ctrl_cfg.scenario.enable_perturbations = false;
-ctrl_results = run_diagnostics_pipeline(ctrl_cfg, opts);
-assert(ctrl_results.evaluation.overall.FP == 0);
-
-% Export all 8 artifacts to a custom directory
-export_opts = struct('write_outputs', true, 'output_dir', tempdir, 'generate_plots', true);
-run_diagnostics_pipeline(cfg, export_opts);
-```
-
-### 3. Run the Automated Test Suite
-
-Interactive MATLAB:
+Run the suite in MATLAB.
 
 ```matlab
 addpath('matlab_diagnostics');
@@ -161,28 +222,31 @@ disp(table(results));
 assertSuccess(results);
 ```
 
-Headless CLI (macOS / Linux):
+For a headless run on macOS or Linux, the following command also checks for warnings.
 
 ```bash
 matlab -batch "addpath('matlab_diagnostics'); lastwarn(''); res = runtests('tests'); [w, ~] = lastwarn; disp(table(res)); assertSuccess(res); assert(isempty(w), ['Unexpected warning: ' w]);"
 ```
 
-## Exported Artifacts
+## Exported artifacts
 
-When `opts.write_outputs = true`, the pipeline writes 8 artifacts to `opts.output_dir` (default `output/`):
+Set `opts.write_outputs = true` to save six data and report files. Enabling `opts.generate_plots` adds two PNGs, for **eight files** in a full run. Plot generation defaults to the value of `write_outputs`. The default destination is `output/` under the repository root. Supplying `opts.output_dir` enables writing unless you explicitly disable it.
 
 | Artifact | Description |
 |----------|-------------|
-| `raw_drilling_data.csv` | Post-response observed drilling time series (`480` samples × `15` parameters + `Time`) |
-| `diagnostic_features.csv` | Computed observable engineering, physical, statistical, and composite diagnostic features |
+| `raw_drilling_data.csv` | Post-response drilling data including formation inputs and recomputed ECD (`480` samples × `15` parameters + `Time`) |
+| `diagnostic_features.csv` | Engineering, physical, statistical, and composite diagnostic features |
 | `detected_events.csv` | Table of aggregated canonical **Diagnostic Events** with `Risk Score`, `Severity`, and explanations |
-| `drilling_diagnostics_results.mat` | Complete MATLAB `results` struct (excluding figure handles), including `evaluation` |
+| `drilling_diagnostics_results.mat` | MATLAB `results` struct including `evaluation` and `complications`, with figure handles omitted |
 | `diagnostic_summary.txt` | Formatted English text summary report including Scenario Mode and `Evaluation Metric` table |
 | `diagnostic_timeseries.png` | Six-panel diagnostic time-series figure with shaded **Connection** and **Diagnostic Event** intervals |
 | `risk_timeline.png` | **Risk Score** and canonical event-class timeline figure |
 | `events_for_web.json` | JSON serialization of detected **Diagnostic Events** |
 
-## Repository Structure
+## Repository guide
+
+<details>
+<summary>Explore all MATLAB functions and test suites</summary>
 
 ```text
 matlab_diagnostics/
@@ -217,23 +281,46 @@ tests/
 └── OutputsAndLocalizationTest.m     # Zero Cyrillic, report metrics, plot legends, 8-artifact check
 ```
 
-## Documentation & Governance
+</details>
 
-- [GLOSSARY.md](GLOSSARY.md) — Canonical domain vocabulary (Distinguishing `Complication`, `Detection`, `Diagnostic Event`, `Risk Score`, and `Evaluation Metric`)
-- Architecture Decision Records:
-  - [ADR-0001: Single-Pass Pipeline and Ground-Truth Isolation](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)
-  - [ADR-0002: Scenario Perturbations Over Fixed-Window Symptom Injection](docs/adr/0002-scenario-perturbations-over-symptom-injection.md)
-  - [ADR-0003: Offline Batch Segmentation and MATLAB-Only Support](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow, testing standards, and PR expectations
-- [SECURITY.md](SECURITY.md) — Security reporting policy and scope
-- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.2.0` and earlier `v1.0.0` demonstrator)
-- [LICENSE](LICENSE) — MIT License
+The [glossary](GLOSSARY.md) defines Complication, Detection, Diagnostic Event, Risk Score, and Evaluation Metric. The architectural decisions explain three design choices.
 
-## Limitations & Out of Scope
+- [ADR-0001 · Single-pass pipeline and ground-truth isolation](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)
+- [ADR-0002 · Scenario perturbations and physical triggers](docs/adr/0002-scenario-perturbations-over-symptom-injection.md)
+- [ADR-0003 · Offline segmentation and MATLAB support](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)
 
-1. **Synthetic data only:** All benchmark runs use simplified synthetic trajectories and empirical hydraulics coefficients; thresholds must be calibrated against real well logs before field deployment.
-2. **Offline/batch processing:** Detectors operate on complete time-series arrays (15-minute sampling) rather than real-time streaming WITSML feeds.
-3. **Single-pass non-coupled simulation:** Cuttings accumulation and ECD changes do not dynamically feed back into ROP or torque inside a coupled step-by-step solver ([ADR-0001](docs/adr/0001-single-pass-pipeline-and-ground-truth-isolation.md)).
-4. **Binary rig-state model:** Rig operations are modeled strictly as *Drilling* vs. *Connection*; tripping, reaming, cementing, and BHA-specific states are not modeled.
-5. **No machine learning or forecasting:** Detectors identify ongoing anomaly intervals using transparent heuristic, engineering, and statistical rules rather than predictive ML models.
-6. **MATLAB only:** Requires MATLAB R2020a+; GNU Octave is explicitly out of scope ([ADR-0003](docs/adr/0003-offline-batch-segmentation-and-matlab-only.md)).
+See the [published v0.2.0 release](https://github.com/AFatyanov/matlab-drilling-diagnostics/releases/tag/v0.2.0) for the benchmark and the [changelog](CHANGELOG.md) for the version history, including the earlier demonstrator labeled `v1.0.0`.
+
+## Limitations
+
+- **Synthetic data.** The simulator uses simplified trajectories and empirical hydraulics coefficients. Real well logs are needed to calibrate thresholds and assess generalization.
+- **Offline detection.** The rules identify event intervals in complete time series. The project does not provide live WITSML ingestion, operational rig monitoring, machine learning, or forecasting.
+- **Single-pass simulation.** Changes in cuttings load and ECD do not feed back dynamically into ROP and torque through a coupled time-stepping solver.
+- **Two rig states.** The model distinguishes drilling from pipe connections. Tripping, reaming, cementing, and states specific to the bottom-hole assembly (BHA) are outside its scope.
+
+## Scientific reference
+
+The [MSE implementation](matlab_diagnostics/calculate_mse.m) follows the axial and rotational work formulation in R. Teale (1965), [“The concept of specific energy in rock drilling”](https://doi.org/10.1016/0148-9062%2865%2990022-7), *International Journal of Rock Mechanics and Mining Sciences & Geomechanics Abstracts*, 2(1), 57–73.
+
+## Citation
+
+If you use this benchmark in research or teaching, please cite the version you ran. For the published v0.2.0 release, use the following BibTeX entry.
+
+```bibtex
+@software{fatyanov_matlab_drilling_diagnostics,
+  author  = {Fatyanov, Anton},
+  title   = {{MATLAB} Drilling Diagnostics},
+  year    = {2027},
+  version = {0.2.0},
+  url     = {https://github.com/AFatyanov/matlab-drilling-diagnostics/releases/tag/v0.2.0},
+  license = {MIT}
+}
+```
+
+## Contributing
+
+Drilling engineers, researchers, educators, and MATLAB developers are welcome to contribute. A useful starting point is a reproducible scenario with the configuration, expected signal changes, and a test. Read the [contribution guide](CONTRIBUTING.md) for the development workflow and [security policy](SECURITY.md) for private vulnerability reporting.
+
+## License
+
+[MIT License](LICENSE) © 2026 Anton Fatyanov.
