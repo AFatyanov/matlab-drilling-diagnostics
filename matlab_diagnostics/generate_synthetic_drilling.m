@@ -1,15 +1,29 @@
-function drilling_data = generate_synthetic_drilling()
-% GENERATE_SYNTHETIC_DRILLING Генерация синтетических данных с физическими корреляциями
+function drilling_data = generate_synthetic_drilling(config, formations)
+% GENERATE_SYNTHETIC_DRILLING Generate synthetic drilling time series with physical correlations.
 %
-% Выход:
-%   drilling_data - struct с полями:
-%       time: datetime array [480x1]
-%       data: table [480x15]
-%       formations: table - геологические пласты
+% Inputs (optional):
+%   config     - configuration struct (defaults to get_default_config())
+%   formations - geological formations table (defaults to generate_formation_model())
+%
+% Output:
+%   drilling_data - struct with fields:
+%       time: datetime array [Nx1]
+%       data: table [Nx15]
+%       formations: table - geological formations
 
-    % Загрузка конфигурации и модели пластов
-    config = get_default_config();
-    formations = generate_formation_model();
+    % Load default configuration and formation model when omitted
+    if nargin < 1 || isempty(config)
+        config = get_default_config();
+    end
+    if nargin < 2 || isempty(formations)
+        formations = generate_formation_model();
+    end
+
+    % Seed RNG explicitly from configuration for deterministic generation
+    if isfield(config, 'simulation') && isfield(config.simulation, 'random_seed') && ...
+            ~isempty(config.simulation.random_seed)
+        rng(config.simulation.random_seed, 'twister');
+    end
     
     % Параметры симуляции
     n_points = config.simulation.n_points;

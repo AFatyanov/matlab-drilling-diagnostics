@@ -125,7 +125,7 @@ report{end+1} = '1. Калибровка гидравлических коэфф
 report{end+1} = '2. Добавление ML-моделей (Random Forest, LSTM)';
 report{end+1} = '3. Расширение типов осложнений (wellbore instability, tight hole)';
 report{end+1} = '4. Real-time режим обработки данных';
-report{end+1} = '5. Интеграция с rigspace-pro web-интерфейсом';
+report{end+1} = '5. Интеграция с внешним web-интерфейсом';
 report{end+1} = '';
 
 report{end+1} = '===============================================';

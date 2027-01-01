@@ -212,7 +212,7 @@ noise(t) = 0.7 × noise(t-1) + 0.3 × random_noise
 2. Добавление ML-моделей (Random Forest, LSTM) для повышения точности
 3. Расширение типов осложнений (tight hole, wellbore instability)
 4. Real-time режим обработки данных
-5. Интеграция с rigspace-pro web-интерфейсом
+5. Интеграция с внешним web-интерфейсом
 
 ## Лицензия
 
