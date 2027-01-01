@@ -1,9 +1,10 @@
-function [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config)
+function [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config, conn_mask)
 % CALCULATE_MSE Calculate Mechanical Specific Energy (MSE) using Teale (1965).
 %
 % Inputs:
 %   drilling_data - struct containing drilling time-series table (.data)
 %   config        - configuration struct
+%   conn_mask     - (optional) logical Connection mask [Nx1], true during Connections
 %
 % Outputs:
 %   MSE            - total Mechanical Specific Energy [Nx1], MPa (NaN outside drilling)
@@ -45,9 +46,11 @@ function [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config)
     % Thresholds separating active drilling from Connection / non-drilling states
     rop_safe_threshold = 0.1; % m/h
     wob_safe_threshold = 1.0; % metric tons
+    has_conn_mask = (nargin >= 3) && ~isempty(conn_mask) && numel(conn_mask) == n_points;
 
     for i = 1:n_points
-        if data.ROP(i) > rop_safe_threshold && data.WOB(i) > wob_safe_threshold
+        is_conn = has_conn_mask && logical(conn_mask(i));
+        if ~is_conn && data.ROP(i) > rop_safe_threshold && data.WOB(i) > wob_safe_threshold
             axial_pa = (data.WOB(i) * newtons_per_ton) / bit_area;
             rotational_pa = (mse_coeff * data.RPM(i) * data.Torque(i) * newton_meters_per_knm) / ...
                 (bit_area * data.ROP(i));

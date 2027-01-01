@@ -81,12 +81,12 @@ The tables below are reproduced deterministically by running `run_diagnostics_pi
 
 **Detected Diagnostic Events:**
 
-| Event Type | Start Time | End Time | Start MD (m) | Risk Score | Confidence | Observable Severity |
-|------------|------------|----------|--------------|------------|------------|---------------------|
-| `kick` | 2026-06-01 16:45 | 2026-06-01 20:00 | 2349.9 | 93.1 / 100 | high | critical (1.00) |
-| `losses` | 2026-06-02 16:45 | 2026-06-02 20:00 | 2847.2 | 82.7 / 100 | high | critical (0.68) |
-| `packoff` | 2026-06-03 18:45 | 2026-06-03 21:00 | 3369.2 | 86.6 / 100 | high | critical (0.80) |
-| `stuck` | 2026-06-04 16:00 | 2026-06-04 19:00 | 3773.1 | 90.2 / 100 | high | critical (0.95) |
+| Event Type | Start Time | End Time | Start MD (m) | Risk Score | Confidence | Severity |
+|------------|------------|----------|--------------|------------|------------|----------|
+| `kick` | 2026-06-01 16:45 | 2026-06-01 20:00 | 2349.9 | 93.1 / 100 (critical) | high | 1.00 |
+| `losses` | 2026-06-02 16:45 | 2026-06-02 20:00 | 2847.2 | 82.7 / 100 (critical) | high | 0.68 |
+| `packoff` | 2026-06-03 18:45 | 2026-06-03 21:00 | 3369.2 | 86.6 / 100 (critical) | high | 0.80 |
+| `stuck` | 2026-06-04 16:00 | 2026-06-04 19:00 | 3773.1 | 90.2 / 100 (critical) | high | 0.95 |
 
 **Post-Diagnosis Evaluation Metrics (Perturbed Scenario, `seed = 42`):**
 

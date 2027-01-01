@@ -79,7 +79,7 @@ function results = run_diagnostics_pipeline(config, opts)
 
     drilling_data.data.ECD = sim_ECD;
 
-    [sim_MSE, ~, ~] = calculate_mse(drilling_data, config);
+    [sim_MSE, ~, ~] = calculate_mse(drilling_data, config, conn_mask);
 
     % Step 5: Physical complication triggers (simulator ground truth)
     if opts.verbose
@@ -112,7 +112,7 @@ function results = run_diagnostics_pipeline(config, opts)
 
     drilling_data.data.ECD = ECD;
 
-    [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config);
+    [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config, conn_mask);
 
     % Step 8: Diagnostic features (strictly from observed/recomputed data)
     if opts.verbose
