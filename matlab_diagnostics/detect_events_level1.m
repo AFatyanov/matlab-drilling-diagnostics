@@ -1,198 +1,148 @@
-function events = detect_events_level1(drilling_data, features_data, conn_mask)
-% DETECT_EVENTS_LEVEL1 Обнаружение осложнений - Уровень 1 (калиброванные эвристики)
+function events = detect_events_level1(drilling_data, features_data, conn_mask, config)
+% DETECT_EVENTS_LEVEL1 Level 1 Complication Detection (config-driven heuristics).
 %
-% Вход:
-%   drilling_data - struct с данными бурения
-%   features_data - struct с диагностическими признаками
-%   conn_mask - логический вектор [Nx1], true = соединение
+% Uses offline/batch boolean-mask segmentation (ADR-0003) over post-response
+% observed drilling data and diagnostic features with planned Connections masked.
 %
-% Выход:
-%   events - table с обнаруженными событиями
+% Inputs:
+%   drilling_data - struct with observed drilling time series (.time, .data)
+%   features_data - struct with diagnostic features
+%   conn_mask     - logical vector [Nx1], true during planned Connections
+%   config        - optional configuration struct (defaults to get_default_config())
+%
+% Output:
+%   events - table of Level 1 Detection intervals with columns:
+%            start_time, end_time, start_md, event_type, level, confidence, description
 
-data = drilling_data.data;
-time = drilling_data.time;
-n_points = height(data);
-is_drilling = ~conn_mask;
-
-events = table();
-event_list = {};
-
-%% Правило 1: Kick Detection (газонефтеводопроявление)
-kick_threshold_pit = 2.0;
-kick_threshold_gas = 3.0;
-kick_threshold_spp = 10;
-min_duration = 4;
-
-for i = 30:n_points
-    if ~is_drilling(i), continue; end
-    
-    pit_ok = features_data.pit_volume_trend(i) > kick_threshold_pit;
-    gas_ok = data.Gas(i) > kick_threshold_gas;
-    spp_ok = features_data.spp_deviation(i) > kick_threshold_spp;
-    
-    if pit_ok && gas_ok && spp_ok
-        start_idx = i;
-        for j = i-1:-1:max(1,i-30)
-            if ~is_drilling(j) || features_data.pit_volume_trend(j) < 1.0
-                break;
-            end
-            if features_data.pit_volume_trend(j) > kick_threshold_pit
-                start_idx = j;
-            end
-        end
-        
-        end_idx = i;
-        for j = i+1:min(n_points,i+30)
-            if ~is_drilling(j) || features_data.pit_volume_trend(j) < 1.0
-                break;
-            end
-            if features_data.pit_volume_trend(j) > kick_threshold_pit
-                end_idx = j;
-            end
-        end
-        
-        if end_idx - start_idx >= min_duration
-            confidence = min(0.9, 0.6 + features_data.pit_volume_trend(i)/10);
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'kick', 'confidence', confidence);
-            break;
-        end
+    if nargin < 4 || isempty(config)
+        config = get_default_config();
     end
+
+    data = drilling_data.data;
+    time = drilling_data.time;
+    n_points = height(data);
+    conn_mask = logical(conn_mask(:));
+    is_drilling = ~conn_mask;
+
+    p = config.detectors.level1;
+    min_points = config.detectors.min_event_points;
+    max_gap = config.detectors.max_gap_points;
+
+    active_mask = is_drilling;
+    warmup = min(n_points, p.warmup_points);
+    if warmup > 0
+        active_mask(1:warmup) = false;
+    end
+
+    event_list = {};
+
+    %% Rule 1: Kick (pit volume gain + elevated gas + SPP drop from lighter influx)
+    kick_mask = active_mask & ...
+        (features_data.pit_volume_trend > p.kick_pit_trend) & ...
+        (data.Gas > p.kick_gas) & ...
+        (features_data.spp_deviation < p.kick_spp_deviation);
+
+    kick_segs = extract_event_segments(kick_mask, min_points, max_gap, conn_mask);
+    for k = 1:size(kick_segs, 1)
+        s = kick_segs(k, 1);
+        e = kick_segs(k, 2);
+        peak_pit = max(features_data.pit_volume_trend(s:e), [], 'omitnan');
+        conf = min(0.90, max(0.55, 0.60 + peak_pit / 15.0));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'kick', 'confidence', conf, ...
+            'description', 'Level 1 heuristic: pit volume gain, elevated gas, and SPP drop');
+    end
+
+    %% Rule 2: Mud Losses (pit volume drop + SPP drop; input FlowRate not required)
+    loss_mask = active_mask & ...
+        (features_data.pit_volume_trend < p.loss_pit_trend) & ...
+        (features_data.spp_deviation < p.loss_spp_deviation);
+
+    loss_segs = extract_event_segments(loss_mask, min_points, max_gap, conn_mask);
+    for k = 1:size(loss_segs, 1)
+        s = loss_segs(k, 1);
+        e = loss_segs(k, 2);
+        peak_drop = max(-features_data.pit_volume_trend(s:e), [], 'omitnan');
+        conf = min(0.90, max(0.55, 0.60 + peak_drop / 12.0));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'losses', 'confidence', conf, ...
+            'description', 'Level 1 heuristic: sustained pit volume drop and SPP drop');
+    end
+
+    %% Rule 3: Pack-off (SPP rise + elevated Torque + reduced positive ROP)
+    packoff_mask = active_mask & ...
+        (features_data.spp_deviation > p.packoff_spp_deviation) & ...
+        (features_data.torque_zscore > p.packoff_torque_zscore) & ...
+        (data.ROP < p.packoff_rop_max) & (data.ROP > 0);
+
+    packoff_segs = extract_event_segments(packoff_mask, min_points, max_gap, conn_mask);
+    for k = 1:size(packoff_segs, 1)
+        s = packoff_segs(k, 1);
+        e = packoff_segs(k, 2);
+        peak_tq = max(features_data.torque_zscore(s:e), [], 'omitnan');
+        conf = min(0.90, max(0.55, 0.60 + peak_tq / 10.0));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'packoff', 'confidence', conf, ...
+            'description', 'Level 1 heuristic: SPP rise, elevated torque, and reduced ROP');
+    end
+
+    %% Rule 4: Stuck Pipe (sustained non-connection ROP near zero + Hookload overpull)
+    stuck_mask = active_mask & ...
+        (data.ROP < p.stuck_rop_max) & ...
+        ((features_data.hookload_zscore > p.stuck_hookload_zscore) | ...
+         (features_data.hookload_deviation > p.stuck_hookload_deviation));
+
+    stuck_min_pts = max(min_points, p.stuck_min_points);
+    stuck_segs = extract_event_segments(stuck_mask, stuck_min_pts, max_gap, conn_mask);
+    for k = 1:size(stuck_segs, 1)
+        s = stuck_segs(k, 1);
+        e = stuck_segs(k, 2);
+        peak_hl = max(features_data.hookload_deviation(s:e), [], 'omitnan');
+        conf = min(0.90, max(0.60, 0.68 + peak_hl / 80.0));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'stuck', 'confidence', conf, ...
+            'description', 'Level 1 heuristic: sustained non-connection ROP=0 with Hookload overpull');
+    end
+
+    events = build_detection_table(event_list, time, data.MD, 1);
 end
 
-%% Правило 2: Mud Losses (поглощение)
-loss_threshold_pit = -2.0;
-loss_threshold_spp = -15;
-
-for i = 30:n_points
-    if ~is_drilling(i), continue; end
-    
-    pit_ok = features_data.pit_volume_trend(i) < loss_threshold_pit;
-    spp_ok = features_data.spp_deviation(i) < loss_threshold_spp;
-    
-    if pit_ok && spp_ok
-        start_idx = i;
-        for j = i-1:-1:max(1,i-30)
-            if ~is_drilling(j) || features_data.pit_volume_trend(j) > -1.0
-                break;
-            end
-            if features_data.pit_volume_trend(j) < loss_threshold_pit
-                start_idx = j;
-            end
-        end
-        
-        end_idx = i;
-        for j = i+1:min(n_points,i+30)
-            if ~is_drilling(j) || features_data.pit_volume_trend(j) > -1.0
-                break;
-            end
-            if features_data.pit_volume_trend(j) < loss_threshold_pit
-                end_idx = j;
-            end
-        end
-        
-        if end_idx - start_idx >= min_duration
-            confidence = min(0.9, 0.6 + abs(features_data.pit_volume_trend(i))/10);
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'losses', 'confidence', confidence);
-            break;
-        end
+function events = build_detection_table(event_list, time, md, level_num)
+    if isempty(event_list)
+        events = table( ...
+            datetime.empty(0, 1), ...
+            datetime.empty(0, 1), ...
+            double.empty(0, 1), ...
+            cell.empty(0, 1), ...
+            double.empty(0, 1), ...
+            double.empty(0, 1), ...
+            cell.empty(0, 1), ...
+            'VariableNames', {'start_time', 'end_time', 'start_md', ...
+                              'event_type', 'level', 'confidence', 'description'});
+        return;
     end
-end
 
-%% Правило 3: Pack-off (затяжки/посадки)
-packoff_threshold_spp = 25;
-packoff_threshold_torque = 2.0;
-packoff_threshold_rop = 10;
-
-for i = 30:n_points
-    if ~is_drilling(i), continue; end
-    
-    spp_ok = features_data.spp_deviation(i) > packoff_threshold_spp;
-    torque_ok = features_data.torque_zscore(i) > packoff_threshold_torque;
-    rop_ok = data.ROP(i) < packoff_threshold_rop && data.ROP(i) > 0;
-    
-    if spp_ok && torque_ok && rop_ok
-        start_idx = i;
-        for j = i-1:-1:max(1,i-30)
-            if ~is_drilling(j) || features_data.spp_deviation(j) < 15
-                break;
-            end
-            if features_data.spp_deviation(j) > packoff_threshold_spp
-                start_idx = j;
-            end
-        end
-        
-        end_idx = i;
-        for j = i+1:min(n_points,i+30)
-            if ~is_drilling(j) || features_data.spp_deviation(j) < 15
-                break;
-            end
-            if features_data.spp_deviation(j) > packoff_threshold_spp
-                end_idx = j;
-            end
-        end
-        
-        if end_idx - start_idx >= min_duration
-            confidence = min(0.9, 0.6 + features_data.torque_zscore(i)/10);
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'packoff', 'confidence', confidence);
-            break;
-        end
-    end
-end
-
-%% Правило 4: Stuck Pipe (прихват)
-stuck_threshold_hookload = 3.0;
-stuck_min_duration = 8;
-
-for i = 30:n_points
-    if ~is_drilling(i), continue; end
-    
-    rop_zero_duration = 0;
-    for j = i:min(n_points, i+20)
-        if data.ROP(j) < 0.1
-            rop_zero_duration = rop_zero_duration + 1;
-        else
-            break;
-        end
-    end
-    
-    if rop_zero_duration >= stuck_min_duration && features_data.hookload_zscore(i) > stuck_threshold_hookload
-        start_idx = i;
-        end_idx = i + rop_zero_duration - 1;
-        
-        confidence = min(0.9, 0.7 + features_data.hookload_zscore(i)/10);
-        event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                    'type', 'stuck', 'confidence', confidence);
-        break;
-    end
-end
-
-%% Формирование таблицы событий
-if ~isempty(event_list)
-    n_events = length(event_list);
+    n_events = numel(event_list);
     start_time_arr = NaT(n_events, 1);
     end_time_arr = NaT(n_events, 1);
     start_md_arr = zeros(n_events, 1);
     event_type_arr = cell(n_events, 1);
+    level_arr = repmat(level_num, n_events, 1);
     confidence_arr = zeros(n_events, 1);
     description_arr = cell(n_events, 1);
-    
+
     for i = 1:n_events
         evt = event_list{i};
         start_time_arr(i) = time(evt.start_idx);
         end_time_arr(i) = time(evt.end_idx);
-        start_md_arr(i) = data.MD(evt.start_idx);
+        start_md_arr(i) = md(evt.start_idx);
         event_type_arr{i} = evt.type;
         confidence_arr(i) = evt.confidence;
-        description_arr{i} = sprintf('Уровень 1: калиброванные пороговые правила (исключены соединения)');
+        description_arr{i} = evt.description;
     end
-    
-    events = table(start_time_arr, end_time_arr, start_md_arr, event_type_arr, ...
-                   confidence_arr, description_arr, ...
-                   'VariableNames', {'start_time', 'end_time', 'start_md', ...
-                                     'event_type', 'confidence', 'description'});
-end
 
+    events = table(start_time_arr, end_time_arr, start_md_arr, event_type_arr, ...
+        level_arr, confidence_arr, description_arr, ...
+        'VariableNames', {'start_time', 'end_time', 'start_md', ...
+                          'event_type', 'level', 'confidence', 'description'});
 end

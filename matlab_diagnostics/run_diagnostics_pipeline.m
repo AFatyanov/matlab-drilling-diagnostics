@@ -18,9 +18,10 @@ function results = run_diagnostics_pipeline(config, opts)
 %       verbose        - logical, print progress messages (default: true).
 %
 % Output:
-%   results - Struct containing simulation data, physical parameters,
-%             complications, diagnostic features, detections, final events,
-%             report text, figure handles, and run metadata.
+%   results - Struct containing simulation data, post-response diagnostic
+%             physical parameters, complications, diagnostic features,
+%             Level 1-3 detections, aggregated final events, post-diagnosis
+%             evaluation metrics, report text, figure handles, and metadata.
 
     if nargin < 1 || isempty(config)
         config = get_default_config();
@@ -61,12 +62,45 @@ function results = run_diagnostics_pipeline(config, opts)
     end
     [conn_mask, conn_table] = detect_connections(drilling_data);
 
-    % Step 4: Physical state calculations
+    % Step 4: Simulation-stage physical state calculations (pre-response)
     if opts.verbose
-        fprintf('[4/12] Calculating hydraulics, hole cleaning, and MSE...\n');
+        fprintf('[4/13] Calculating simulation-stage hydraulics, hole cleaning, and MSE...\n');
     end
     n_points = height(drilling_data.data);
 
+    [~, sim_annular_velocity, ~, ~] = calculate_hydraulics( ...
+        drilling_data, zeros(n_points, 1), config);
+
+    [sim_cuttings_load, ~, sim_packoff_index] = calculate_hole_cleaning( ...
+        drilling_data, sim_annular_velocity, config);
+
+    [sim_ECD, ~, ~, ~] = calculate_hydraulics( ...
+        drilling_data, sim_cuttings_load, config);
+
+    drilling_data.data.ECD = sim_ECD;
+
+    [sim_MSE, ~, ~] = calculate_mse(drilling_data, config);
+
+    % Step 5: Physical complication triggers (simulator ground truth)
+    if opts.verbose
+        fprintf('[5/13] Evaluating complication triggers...\n');
+    end
+    complications = trigger_complications(drilling_data, sim_ECD, sim_cuttings_load, ...
+        sim_packoff_index, sim_MSE, conn_mask, config);
+
+    % Step 6: Sensor response (observed surface drilling channels)
+    if opts.verbose
+        fprintf('[6/13] Applying sensor responses...\n');
+    end
+    drilling_data = apply_sensor_response(drilling_data, complications, ...
+        sim_ECD, sim_cuttings_load, sim_packoff_index, sim_MSE, conn_mask, config);
+
+    % Step 7: Post-response diagnostic physics recomputation (ADR-0001)
+    % Diagnostics recompute ECD, cuttings_load, packoff_index, and MSE strictly
+    % from post-response observed drilling_data (never reusing pre-response arrays).
+    if opts.verbose
+        fprintf('[7/13] Recomputing diagnostic physics from post-response observed data...\n');
+    end
     [~, annular_velocity, pressure_loss_annulus, ~] = calculate_hydraulics( ...
         drilling_data, zeros(n_points, 1), config);
 
@@ -80,59 +114,46 @@ function results = run_diagnostics_pipeline(config, opts)
 
     [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config);
 
-    % Step 5: Physical complication triggers
+    % Step 8: Diagnostic features (strictly from observed/recomputed data)
     if opts.verbose
-        fprintf('[5/12] Evaluating complication triggers...\n');
-    end
-    complications = trigger_complications(drilling_data, ECD, cuttings_load, ...
-        packoff_index, MSE, conn_mask, config);
-
-    % Step 6: Sensor response
-    if opts.verbose
-        fprintf('[6/12] Applying sensor responses...\n');
-    end
-    drilling_data = apply_sensor_response(drilling_data, complications, ...
-        ECD, cuttings_load, packoff_index, MSE, conn_mask, config);
-
-    % Step 7: Diagnostic features
-    if opts.verbose
-        fprintf('[7/12] Calculating diagnostic features...\n');
+        fprintf('[8/13] Calculating diagnostic features...\n');
     end
     features_data = calculate_diagnostic_features(drilling_data, conn_mask, ...
         ECD, cuttings_load, packoff_index, MSE, config);
 
-    % Step 8: Three-level detection
+    % Step 9: Three-level detection (config-driven batch segmentation)
     if opts.verbose
-        fprintf('[8/12] Running Level 1 detector (heuristics)...\n');
+        fprintf('[9/13] Running Level 1-3 detectors...\n');
     end
-    events_L1 = detect_events_level1(drilling_data, features_data, conn_mask);
+    events_L1 = detect_events_level1(drilling_data, features_data, conn_mask, config);
+    events_L2 = detect_events_level2(drilling_data, features_data, conn_mask, config);
+    events_L3 = detect_events_level3(drilling_data, features_data, conn_mask, config);
 
+    % Step 10: Ground-truth-free aggregation (ADR-0001)
     if opts.verbose
-        fprintf('[9/12] Running Level 2 detector (engineering)...\n');
+        fprintf('[10/13] Aggregating detections...\n');
     end
-    events_L2 = detect_events_level2(drilling_data, features_data, conn_mask);
+    final_events = aggregate_detections(events_L1, events_L2, events_L3, features_data, config);
 
+    % Step 11: Isolated post-diagnosis evaluation (ADR-0001)
     if opts.verbose
-        fprintf('[10/12] Running Level 3 detector (statistical)...\n');
+        fprintf('[11/13] Evaluating diagnostic events against simulator complications...\n');
     end
-    events_L3 = detect_events_level3(drilling_data, features_data, conn_mask);
+    evaluation = evaluate_detections(final_events, complications, config);
 
-    % Step 9: Aggregation
-    if opts.verbose
-        fprintf('[11/12] Aggregating detections...\n');
-    end
-    final_events = aggregate_detections(events_L1, events_L2, events_L3, complications);
-
-    % Step 10: Plots (optional)
+    % Step 12: Plots (optional)
     fig_handles = struct();
     if opts.generate_plots
+        if opts.verbose
+            fprintf('[12/13] Generating diagnostic plots...\n');
+        end
         fig_handles = plot_diagnostics(drilling_data, features_data, final_events, ...
             conn_mask, ECD, cuttings_load, packoff_index, MSE);
     end
 
-    % Step 11: Text report
+    % Step 13: Text report
     if opts.verbose
-        fprintf('[12/12] Generating summary report...\n');
+        fprintf('[13/13] Generating summary report...\n');
     end
     report_text = generate_report(drilling_data, final_events, conn_table, complications);
 
@@ -146,6 +167,7 @@ function results = run_diagnostics_pipeline(config, opts)
     results.events_L2 = events_L2;
     results.events_L3 = events_L3;
     results.final_events = final_events;
+    results.evaluation = evaluation;
     results.conn_mask = conn_mask;
     results.conn_table = conn_table;
     results.complications = complications;
@@ -209,7 +231,7 @@ function write_pipeline_outputs(results, output_dir, verbose)
         writetable(final_events, fullfile(output_dir, 'detected_events.csv'));
     else
         fid = fopen(fullfile(output_dir, 'detected_events.csv'), 'w');
-        fprintf(fid, 'start_time,end_time,start_md,event_type,risk_score,confidence_level,severity,explanation\n');
+        fprintf(fid, 'start_time,end_time,start_md,event_type,risk_score,confidence_level,severity,severity_score,explanation\n');
         fclose(fid);
     end
 
@@ -256,6 +278,9 @@ function write_pipeline_outputs(results, output_dir, verbose)
                 e.risk_score = final_events.risk_score(i);
                 e.confidence_level = char(final_events.confidence_level(i));
                 e.severity = char(final_events.severity(i));
+                if ismember('severity_score', final_events.Properties.VariableNames)
+                    e.severity_score = final_events.severity_score(i);
+                end
                 e.explanation = char(final_events.explanation(i));
                 ea = [ea; e]; %#ok<AGROW>
             end

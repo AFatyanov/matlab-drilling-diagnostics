@@ -1,226 +1,159 @@
-function events = detect_events_level2(drilling_data, features_data, conn_mask)
-% DETECT_EVENTS_LEVEL2 Обнаружение осложнений - Уровень 2 (инженерные расчёты)
+function events = detect_events_level2(drilling_data, features_data, conn_mask, config)
+% DETECT_EVENTS_LEVEL2 Level 2 Complication Detection (engineering models).
 %
-% Вход:
-%   drilling_data - struct с данными бурения
-%   features_data - struct с диагностическими признаками
-%   conn_mask - логический вектор [Nx1], true = соединение
+% Uses offline/batch boolean-mask segmentation (ADR-0003) over engineering
+% pressure margins (ECD vs PorePressure / FractureGradient) and hole-cleaning
+% quantities recomputed from post-response observed drilling data.
 %
-% Выход:
-%   events - table с обнаруженными событиями
+% Inputs:
+%   drilling_data - struct with observed drilling time series (.time, .data)
+%   features_data - struct with diagnostic features
+%   conn_mask     - logical vector [Nx1], true during planned Connections
+%   config        - optional configuration struct (defaults to get_default_config())
+%
+% Output:
+%   events - table of Level 2 Detection intervals with columns:
+%            start_time, end_time, start_md, event_type, level, confidence, description
 
-data = drilling_data.data;
-time = drilling_data.time;
-n_points = height(data);
-is_drilling = ~conn_mask;
-
-events = table();
-event_list = {};
-
-%% Правило 1: Kick Detection - ECD близок к Pore Pressure
-kick_ecd_margin = 0.05;
-kick_gas_threshold = 3.0;
-kick_pit_threshold = 1.5;
-
-for i = 40:n_points
-    if ~is_drilling(i), continue; end
-    
-    ecd_close = features_data.ecd_vs_pp(i) < kick_ecd_margin;
-    gas_high = data.Gas(i) > kick_gas_threshold;
-    pit_rising = features_data.pit_volume_trend(i) > kick_pit_threshold;
-    
-    if ecd_close && gas_high && pit_rising
-        start_idx = i;
-        for j = i-1:-1:max(1,i-30)
-            if ~is_drilling(j) || features_data.ecd_vs_pp(j) > 0.1
-                break;
-            end
-            if features_data.ecd_vs_pp(j) < kick_ecd_margin
-                start_idx = j;
-            end
-        end
-        
-        end_idx = i;
-        for j = i+1:min(n_points,i+30)
-            if ~is_drilling(j) || features_data.ecd_vs_pp(j) > 0.1
-                break;
-            end
-            if features_data.ecd_vs_pp(j) < kick_ecd_margin
-                end_idx = j;
-            end
-        end
-        
-        if end_idx - start_idx >= 4
-            underbalance = -features_data.ecd_vs_pp(i);
-            severity = min(100, underbalance * 500);
-            confidence = min(0.9, 0.7 + severity/200);
-            
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'kick', 'confidence', confidence, ...
-                                        'severity', severity);
-            break;
-        end
+    if nargin < 4 || isempty(config)
+        config = get_default_config();
     end
+
+    data = drilling_data.data;
+    time = drilling_data.time;
+    n_points = height(data);
+    conn_mask = logical(conn_mask(:));
+    is_drilling = ~conn_mask;
+
+    p = config.detectors.level2;
+    min_points = config.detectors.min_event_points;
+    max_gap = config.detectors.max_gap_points;
+
+    active_mask = is_drilling;
+    warmup = min(n_points, p.warmup_points);
+    if warmup > 0
+        active_mask(1:warmup) = false;
+    end
+
+    event_list = {};
+
+    %% Rule 1: Kick (ECD approaches/drops below PorePressure + elevated Gas + pit gain)
+    kick_mask = active_mask & ...
+        (features_data.ecd_vs_pp < p.kick_ecd_margin) & ...
+        (data.Gas > p.kick_gas) & ...
+        (features_data.pit_volume_trend > p.kick_pit_trend);
+
+    kick_segs = extract_event_segments(kick_mask, min_points, max_gap, conn_mask);
+    for k = 1:size(kick_segs, 1)
+        s = kick_segs(k, 1);
+        e = kick_segs(k, 2);
+        max_underbalance = max(max(0, -features_data.ecd_vs_pp(s:e)), [], 'omitnan');
+        conf = min(0.95, max(0.65, 0.70 + max_underbalance * 0.6));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'kick', 'confidence', conf, ...
+            'description', 'Level 2 engineering: low ECD-PP margin with gas rise and pit volume gain');
+    end
+
+    %% Rule 2: Mud Losses (ECD approaches/exceeds FractureGradient + pit volume drop)
+    loss_mask = active_mask & ...
+        (features_data.fg_vs_ecd < p.loss_fg_margin) & ...
+        (features_data.pit_volume_trend < p.loss_pit_trend);
+
+    loss_segs = extract_event_segments(loss_mask, min_points, max_gap, conn_mask);
+    for k = 1:size(loss_segs, 1)
+        s = loss_segs(k, 1);
+        e = loss_segs(k, 2);
+        max_overpressure = max(max(0, -features_data.fg_vs_ecd(s:e)), [], 'omitnan');
+        conf = min(0.95, max(0.65, 0.70 + max_overpressure * 1.2));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'losses', 'confidence', conf, ...
+            'description', 'Level 2 engineering: low FG-ECD margin with sustained pit volume drop');
+    end
+
+    %% Rule 3: Pack-off (elevated Pack-off Index + rising SPP trend + Torque spike + reduced ROP)
+    packoff_mask = active_mask & ...
+        (features_data.packoff_index > p.packoff_index) & ...
+        (features_data.spp_trend > p.packoff_spp_trend) & ...
+        (features_data.torque_zscore > p.packoff_torque_zscore) & ...
+        (data.ROP < p.packoff_rop_max) & (data.ROP > 0);
+
+    packoff_segs = extract_event_segments(packoff_mask, min_points, max_gap, conn_mask);
+    for k = 1:size(packoff_segs, 1)
+        s = packoff_segs(k, 1);
+        e = packoff_segs(k, 2);
+        peak_po = max(features_data.packoff_index(s:e), [], 'omitnan');
+        conf = min(0.95, max(0.65, 0.65 + min(0.30, peak_po * 0.22)));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'packoff', 'confidence', conf, ...
+            'description', 'Level 2 engineering: elevated Pack-off Index with rising SPP/Torque and falling ROP');
+    end
+
+    %% Rule 4: Stuck Pipe (mechanical pack-off sticking OR differential overbalance sticking)
+    mech_stuck_mask = active_mask & ...
+        (features_data.packoff_index > p.stuck_packoff_index) & ...
+        (features_data.stuck_risk_index > p.stuck_index) & ...
+        (data.ROP < p.stuck_rop_mech_max);
+
+    diff_stuck_mask = active_mask & ...
+        (features_data.ecd_vs_pp > config.thresholds.diff_stick_margin) & ...
+        (data.ROP < p.stuck_rop_diff_max) & ...
+        ((features_data.hookload_deviation > p.stuck_hookload_deviation) | ...
+         (features_data.stuck_risk_index > p.stuck_index));
+
+    stuck_mask = mech_stuck_mask | diff_stuck_mask;
+
+    stuck_min_pts = max(min_points, p.stuck_min_points);
+    stuck_segs = extract_event_segments(stuck_mask, stuck_min_pts, max_gap, conn_mask);
+    for k = 1:size(stuck_segs, 1)
+        s = stuck_segs(k, 1);
+        e = stuck_segs(k, 2);
+        peak_ob = max(max(0, features_data.ecd_vs_pp(s:e)), [], 'omitnan');
+        peak_sr = max(features_data.stuck_risk_index(s:e), [], 'omitnan');
+        conf = min(0.95, max(0.70, 0.72 + min(0.20, peak_ob * 0.5 + peak_sr * 0.05)));
+        event_list{end+1} = struct( ... %#ok<AGROW>
+            'start_idx', s, 'end_idx', e, 'type', 'stuck', 'confidence', conf, ...
+            'description', 'Level 2 engineering: stuck pipe indicators (overbalance/pack-off with stationary ROP)');
+    end
+
+    events = build_detection_table(event_list, time, data.MD, 2);
 end
 
-%% Правило 2: Mud Losses - ECD близок к Fracture Gradient
-loss_fg_margin = 0.05;
-loss_pit_threshold = -1.5;
-
-for i = 40:n_points
-    if ~is_drilling(i), continue; end
-    
-    fg_close = features_data.fg_vs_ecd(i) < loss_fg_margin;
-    pit_falling = features_data.pit_volume_trend(i) < loss_pit_threshold;
-    
-    if fg_close && pit_falling
-        start_idx = i;
-        for j = i-1:-1:max(1,i-30)
-            if ~is_drilling(j) || features_data.fg_vs_ecd(j) > 0.1
-                break;
-            end
-            if features_data.fg_vs_ecd(j) < loss_fg_margin
-                start_idx = j;
-            end
-        end
-        
-        end_idx = i;
-        for j = i+1:min(n_points,i+30)
-            if ~is_drilling(j) || features_data.fg_vs_ecd(j) > 0.1
-                break;
-            end
-            if features_data.fg_vs_ecd(j) < loss_fg_margin
-                end_idx = j;
-            end
-        end
-        
-        if end_idx - start_idx >= 4
-            overbalance = -features_data.fg_vs_ecd(i);
-            severity = min(100, overbalance * 400);
-            confidence = min(0.9, 0.7 + severity/200);
-            
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'losses', 'confidence', confidence, ...
-                                        'severity', severity);
-            break;
-        end
+function events = build_detection_table(event_list, time, md, level_num)
+    if isempty(event_list)
+        events = table( ...
+            datetime.empty(0, 1), ...
+            datetime.empty(0, 1), ...
+            double.empty(0, 1), ...
+            cell.empty(0, 1), ...
+            double.empty(0, 1), ...
+            double.empty(0, 1), ...
+            cell.empty(0, 1), ...
+            'VariableNames', {'start_time', 'end_time', 'start_md', ...
+                              'event_type', 'level', 'confidence', 'description'});
+        return;
     end
-end
 
-%% Правило 3: Pack-off - packoff_index + тренды
-packoff_index_threshold = 1.0;
-packoff_spp_trend = 0.5;
-packoff_torque_zscore = 1.5;
-packoff_rop_threshold = 15;
-
-for i = 40:n_points
-    if ~is_drilling(i), continue; end
-    
-    packoff_high = features_data.packoff_index(i) > packoff_index_threshold;
-    spp_rising = features_data.spp_trend(i) > packoff_spp_trend;
-    torque_high = features_data.torque_zscore(i) > packoff_torque_zscore;
-    rop_low = data.ROP(i) < packoff_rop_threshold && data.ROP(i) > 0;
-    
-    if packoff_high && spp_rising && torque_high && rop_low
-        start_idx = i;
-        for j = i-1:-1:max(1,i-30)
-            if ~is_drilling(j) || features_data.packoff_index(j) < 0.7
-                break;
-            end
-            if features_data.packoff_index(j) > packoff_index_threshold
-                start_idx = j;
-            end
-        end
-        
-        end_idx = i;
-        for j = i+1:min(n_points,i+30)
-            if ~is_drilling(j) || features_data.packoff_index(j) < 0.7
-                break;
-            end
-            if features_data.packoff_index(j) > packoff_index_threshold
-                end_idx = j;
-            end
-        end
-        
-        if end_idx - start_idx >= 4
-            severity = min(100, features_data.packoff_index(i) * 50);
-            confidence = min(0.9, 0.7 + severity/200);
-            
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'packoff', 'confidence', confidence, ...
-                                        'severity', severity);
-            break;
-        end
-    end
-end
-
-%% Правило 4: Stuck Pipe - stuck_risk_index
-stuck_index_threshold = 1.0;
-stuck_min_duration = 8;
-
-for i = 40:n_points
-    if ~is_drilling(i), continue; end
-    
-    % Проверяем stuck_risk_index
-    if features_data.stuck_risk_index(i) > stuck_index_threshold
-        % Проверяем что ROP=0 длительно
-        rop_zero_duration = 0;
-        for j = i:min(n_points, i+20)
-            if data.ROP(j) < 0.5
-                rop_zero_duration = rop_zero_duration + 1;
-            else
-                break;
-            end
-        end
-        
-        if rop_zero_duration >= stuck_min_duration
-            start_idx = i;
-            end_idx = i + rop_zero_duration - 1;
-            
-            severity = 85;
-            confidence = min(0.9, 0.8 + features_data.stuck_risk_index(i)/10);
-            
-            event_list{end+1} = struct('start_idx', start_idx, 'end_idx', end_idx, ...
-                                        'type', 'stuck', 'confidence', confidence, ...
-                                        'severity', severity);
-            break;
-        end
-    end
-end
-
-%% Формирование таблицы
-if ~isempty(event_list)
-    n_events = length(event_list);
+    n_events = numel(event_list);
     start_time_arr = NaT(n_events, 1);
     end_time_arr = NaT(n_events, 1);
     start_md_arr = zeros(n_events, 1);
     event_type_arr = cell(n_events, 1);
+    level_arr = repmat(level_num, n_events, 1);
     confidence_arr = zeros(n_events, 1);
     description_arr = cell(n_events, 1);
-    
+
     for i = 1:n_events
         evt = event_list{i};
         start_time_arr(i) = time(evt.start_idx);
         end_time_arr(i) = time(evt.end_idx);
-        start_md_arr(i) = data.MD(evt.start_idx);
+        start_md_arr(i) = md(evt.start_idx);
         event_type_arr{i} = evt.type;
         confidence_arr(i) = evt.confidence;
-        
-        if strcmp(evt.type, 'kick')
-            description_arr{i} = 'Уровень 2: ECD близко к PP + рост газа/pit (исключены соединения)';
-        elseif strcmp(evt.type, 'losses')
-            description_arr{i} = 'Уровень 2: ECD близко к FG + падение pit (исключены соединения)';
-        elseif strcmp(evt.type, 'packoff')
-            description_arr{i} = 'Уровень 2: packoff_index + тренды SPP/Torque/ROP (исключены соединения)';
-        else
-            description_arr{i} = 'Уровень 2: stuck_risk_index + ROP=0 (исключены соединения)';
-        end
+        description_arr{i} = evt.description;
     end
-    
-    events = table(start_time_arr, end_time_arr, start_md_arr, event_type_arr, ...
-                   confidence_arr, description_arr, ...
-                   'VariableNames', {'start_time', 'end_time', 'start_md', ...
-                                     'event_type', 'confidence', 'description'});
-end
 
+    events = table(start_time_arr, end_time_arr, start_md_arr, event_type_arr, ...
+        level_arr, confidence_arr, description_arr, ...
+        'VariableNames', {'start_time', 'end_time', 'start_md', ...
+                          'event_type', 'level', 'confidence', 'description'});
 end
