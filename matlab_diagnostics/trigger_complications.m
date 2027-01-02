@@ -18,8 +18,12 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
 %   Kick:                 ECD < PorePressure - kick_margin (sustained)
 %   Losses:               ECD > FractureGradient + loss_margin (sustained)
 %   Pack-off:             packoff_index > threshold + rising SPP/Torque + falling ROP
-%   Stuck (mechanical):   packoff_index > 1.2 + high Torque + sustained low ROP
+%   Stuck (mechanical):   packoff_index > stuck_mech_packoff_index + high Torque + sustained low ROP
 %   Stuck (differential): ECD - PorePressure > diff_stick_margin + sustained stationary + permeable
+
+    if nargin < 7 || isempty(config)
+        config = get_default_config();
+    end
 
     data = drilling_data.data;
     n_points = height(data);
@@ -30,6 +34,9 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
     packoff_threshold = config.thresholds.packoff_index;
     diff_stick_margin = config.thresholds.diff_stick_margin;
     min_duration = config.detectors.min_event_points;
+
+    % Secondary trigger parameters with backward-compatible safe defaults
+    trig = resolve_trigger_params(config);
 
     % Initialize empty complications table with typed columns
     complications = table( ...
@@ -42,14 +49,16 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
         'VariableNames', {'start_time', 'end_time', 'start_md', 'type', 'mechanism', 'severity'});
 
     % Window for persistence checks; start at >= 9 so i-8 lag indices remain >= 1
-    window = 8;
+    window = trig.window;
     start_idx = max(window, 9);
     if n_points < start_idx
-        fprintf('    Triggered complications: 0\n');
+        if is_verbose_logging(config)
+            fprintf('    Triggered complications: 0\n');
+        end
         return;
     end
 
-    cooldown_min = 30;
+    cooldown_min = trig.cooldown_min;
 
     for i = start_idx:n_points
         % Skip planned Connections
@@ -101,7 +110,9 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
             torque_trend = mean(data.Torque(i-4:i)) - mean(data.Torque(i-8:i-5));
             rop_trend = mean(data.ROP(i-4:i)) - mean(data.ROP(i-8:i-5));
 
-            if spp_trend > 5 && torque_trend > 0.5 && rop_trend < -2
+            if spp_trend > trig.packoff_spp_trend && ...
+                    torque_trend > trig.packoff_torque_trend && ...
+                    rop_trend < trig.packoff_rop_trend
                 severity = min(100, packoff_index(i) * 50);
                 end_idx = min(n_points, i + 8);
                 complications = record_complication(complications, ...
@@ -110,11 +121,13 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
             end
         end
 
-        % === STUCK (mechanical): packoff_index > 1.2 + high Torque + sustained low ROP ===
-        if packoff_index(i) > 1.2 && data.Torque(i) > 18 && data.ROP(i) < 5
+        % === STUCK (mechanical): elevated Pack-off Index + high Torque + sustained low ROP ===
+        if packoff_index(i) > trig.stuck_mech_packoff_index && ...
+                data.Torque(i) > trig.stuck_mech_torque_min && ...
+                data.ROP(i) < trig.stuck_mech_rop_max
             rop_low_count = 0;
             for j = (i - window + 1):i
-                if ~conn_mask(j) && data.ROP(j) < 5
+                if ~conn_mask(j) && data.ROP(j) < trig.stuck_mech_rop_max
                     rop_low_count = rop_low_count + 1;
                 end
             end
@@ -130,13 +143,15 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
 
         % === STUCK (differential): high overbalance + stationary + permeable zone ===
         overbalance = ECD(i) - data.PorePressure(i);
-        stationary = data.ROP(i) < 0.5 && data.RPM(i) < 5;
-        permeable = is_permeable_zone(drilling_data, data, i);
+        stationary = data.ROP(i) < trig.stuck_diff_rop_max && data.RPM(i) < trig.stuck_diff_rpm_max;
+        permeable = is_permeable_zone(drilling_data, data, i, trig);
 
         if overbalance > diff_stick_margin && stationary && permeable
             stationary_count = 0;
             for j = (i - window + 1):i
-                if ~conn_mask(j) && data.ROP(j) < 0.5 && data.RPM(j) < 5
+                if ~conn_mask(j) && ...
+                        data.ROP(j) < trig.stuck_diff_rop_max && ...
+                        data.RPM(j) < trig.stuck_diff_rpm_max
                     stationary_count = stationary_count + 1;
                 end
             end
@@ -151,7 +166,23 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
         end
     end
 
-    fprintf('    Triggered complications: %d\n', height(complications));
+    if is_verbose_logging(config)
+        fprintf('    Triggered complications: %d\n', height(complications));
+    end
+end
+
+function trig = resolve_trigger_params(config)
+    defaults = get_default_config();
+    trig = defaults.triggers;
+    if isfield(config, 'triggers') && isstruct(config.triggers)
+        fields = fieldnames(trig);
+        for k = 1:numel(fields)
+            f = fields{k};
+            if isfield(config.triggers, f) && ~isempty(config.triggers.(f))
+                trig.(f) = config.triggers.(f);
+            end
+        end
+    end
 end
 
 function complications = record_complication(complications, start_t, end_t, start_md, ...
@@ -174,8 +205,8 @@ function complications = record_complication(complications, start_t, end_t, star
     complications = [complications; new_row];
 end
 
-function permeable = is_permeable_zone(drilling_data, data, idx)
-    permeable = data.Gas(idx) > 1.5;
+function permeable = is_permeable_zone(drilling_data, data, idx, trig)
+    permeable = data.Gas(idx) > trig.permeable_gas_min;
     if permeable
         return;
     end
@@ -189,6 +220,6 @@ function permeable = is_permeable_zone(drilling_data, data, idx)
         if isempty(form_idx)
             form_idx = height(formations);
         end
-        permeable = formations.PermeabilityIndex(form_idx) > 0.5;
+        permeable = formations.PermeabilityIndex(form_idx) > trig.permeable_index_min;
     end
 end

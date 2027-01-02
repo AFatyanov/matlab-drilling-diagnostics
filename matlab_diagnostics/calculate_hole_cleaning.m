@@ -80,6 +80,8 @@ function [cuttings_load, cleaning_efficiency, packoff_index] = ...
         packoff_index(i) = cuttings_load(i) / cuttings_capacity_m3;
     end
 
-    fprintf('    Hole cleaning: mean cuttings_load = %.3f m^3, mean packoff_index = %.3f\n', ...
-        mean(cuttings_load), mean(packoff_index));
+    if is_verbose_logging(config)
+        fprintf('    Hole cleaning: mean cuttings_load = %.3f m^3, mean packoff_index = %.3f\n', ...
+            mean(cuttings_load), mean(packoff_index));
+    end
 end

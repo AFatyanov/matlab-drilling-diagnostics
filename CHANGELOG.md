@@ -4,6 +4,24 @@ All notable changes to `matlab-drilling-diagnostics` are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Note that the initial repository commit was labeled `v1.0.0` as an early synthetic demonstrator; `v0.2.0` resets release versioning to honest pre-1.0 research-prototype semantics after full physics, isolation, testing, and open-source stabilization.
 
+## [0.2.1] - Unreleased
+
+### Added
+
+- Deterministic multi-seed benchmark helper (`run_benchmark_suite.m`) sweeping both the Perturbed Scenario and the **Control Scenario** quietly in memory (default `seeds = 1:20`) with per-seed records, micro-aggregated per-class and overall `Evaluation Metric` summaries, and total Control Scenario false positives (#10).
+- Shared **Detection** table construction helper (`build_detection_table.m`) used across Level 1–3 detectors (#8) and shared verbosity helper (`is_verbose_logging.m`) across sub-modules (#9).
+- Three new `matlab.unittest` suites: `ConfigExternalizationTest.m` (#8), `QuietModeAndDeadCodeTest.m` (#9), and `BenchmarkSuiteTest.m` (#10).
+- Reproducible multi-seed synthetic benchmark summary (`seeds = 1:20`) in `README.md` (#10).
+
+### Changed
+
+- Externalized remaining Complication trigger, planned pipe **Connection**, and diagnostic plot thresholds into `get_default_config.m` (`config.triggers`, `config.connections`, `config.risk.thresholds`, `config.thresholds.packoff_index`) (#8).
+- Enforced true quiet mode (`opts.verbose = false`) across `run_diagnostics_pipeline.m` and all sub-modules without mutating `results.config`, while preserving verbose defaults for standalone module calls (#9).
+
+### Removed
+
+- Removed unused configuration keys (`config.fluid.pv`, `config.fluid.yp`, `config.refs.HSI`, `config.thresholds.stuck_index`) and dead `drilling_data.complications_ground_truth` field (#9).
+
 ## [0.2.0] - Unreleased
 
 ### Added

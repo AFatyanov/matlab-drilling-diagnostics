@@ -1,5 +1,5 @@
 function fig_handles = plot_diagnostics(drilling_data, features_data, final_events, ...
-    conn_mask, ECD, cuttings_load, packoff_index, MSE) %#ok<INUSD>
+    conn_mask, ECD, cuttings_load, packoff_index, MSE, config) %#ok<INUSD>
 % PLOT_DIAGNOSTICS Generate publication-ready English diagnostic figures.
 %
 % Inputs:
@@ -11,11 +11,18 @@ function fig_handles = plot_diagnostics(drilling_data, features_data, final_even
 %   cuttings_load - Annular Cuttings Load [m^3]
 %   packoff_index - Dimensionless Pack-off Index [-]
 %   MSE           - Mechanical Specific Energy [MPa]
+%   config        - optional configuration struct (defaults to get_default_config())
 %
 % Output:
 %   fig_handles   - struct with figure handles:
 %                     .timeseries    - 6-panel drilling & diagnostic time series
 %                     .risk_timeline - Risk Score and canonical class timeline
+
+    if nargin < 9 || isempty(config)
+        config = get_default_config();
+    end
+
+    [packoff_threshold, risk_thresholds] = resolve_plot_thresholds(config);
 
     data = drilling_data.data;
     time = drilling_data.time;
@@ -112,10 +119,11 @@ function fig_handles = plot_diagnostics(drilling_data, features_data, final_even
         col_blue, col_orange, col_conn_shade, col_evt_shade);
     yyaxis(ax6, 'right');
     hold(ax6, 'on');
-    plot(ax6, [time(1), time(end)], [1.0, 1.0], '--', 'Color', col_red, 'LineWidth', 1.2, ...
-        'DisplayName', 'Pack-off Threshold (1.0)');
+    plot(ax6, [time(1), time(end)], [packoff_threshold, packoff_threshold], '--', ...
+        'Color', col_red, 'LineWidth', 1.2, ...
+        'DisplayName', sprintf('Pack-off Threshold (%s)', format_packoff_threshold(packoff_threshold)));
     yl_po = ylim(ax6);
-    ylim(ax6, [min(0, yl_po(1)), max(1.15, yl_po(2))]);
+    ylim(ax6, [min(0, yl_po(1)), max(packoff_threshold * 1.15, yl_po(2))]);
     hold(ax6, 'off');
     xlabel(ax6, 'Time', 'FontSize', 10);
     title(ax6, 'Annular Cuttings Load and Pack-off Index', ...
@@ -140,7 +148,7 @@ function fig_handles = plot_diagnostics(drilling_data, features_data, final_even
         % Subplot 1: Risk Score bars across full simulation window
         ax_r1 = subplot(2, 1, 1);
         hold(ax_r1, 'on');
-        ylim(ax_r1, [0, 112]);
+        ylim(ax_r1, [0, max(112, max(risk_thresholds) + 10)]);
         apply_interval_shading(ax_r1, conn_intervals, col_conn_shade, 0.30, 'Connection', false);
 
         bar_min_half_width = hours(1.25);
@@ -169,12 +177,15 @@ function fig_handles = plot_diagnostics(drilling_data, features_data, final_even
                 'FontSize', 9, 'FontWeight', 'bold', 'Color', [0.15, 0.15, 0.15]);
         end
 
-        plot(ax_r1, [time(1), time(end)], [40, 40], ':', 'Color', [0.45, 0.45, 0.45], ...
-            'LineWidth', 1.0, 'DisplayName', 'Medium Threshold (40)');
-        plot(ax_r1, [time(1), time(end)], [65, 65], '--', 'Color', [0.85, 0.45, 0.10], ...
-            'LineWidth', 1.0, 'DisplayName', 'High Threshold (65)');
-        plot(ax_r1, [time(1), time(end)], [80, 80], '--', 'Color', [0.80, 0.15, 0.15], ...
-            'LineWidth', 1.1, 'DisplayName', 'Critical Threshold (80)');
+        plot(ax_r1, [time(1), time(end)], [risk_thresholds(1), risk_thresholds(1)], ':', ...
+            'Color', [0.45, 0.45, 0.45], 'LineWidth', 1.0, ...
+            'DisplayName', sprintf('Medium Threshold (%g)', risk_thresholds(1)));
+        plot(ax_r1, [time(1), time(end)], [risk_thresholds(2), risk_thresholds(2)], '--', ...
+            'Color', [0.85, 0.45, 0.10], 'LineWidth', 1.0, ...
+            'DisplayName', sprintf('High Threshold (%g)', risk_thresholds(2)));
+        plot(ax_r1, [time(1), time(end)], [risk_thresholds(3), risk_thresholds(3)], '--', ...
+            'Color', [0.80, 0.15, 0.15], 'LineWidth', 1.1, ...
+            'DisplayName', sprintf('Critical Threshold (%g)', risk_thresholds(3)));
         hold(ax_r1, 'off');
 
         xlim(ax_r1, [time(1), time(end)]);
@@ -227,7 +238,9 @@ function fig_handles = plot_diagnostics(drilling_data, features_data, final_even
 
     fig_handles.risk_timeline = fig2;
 
-    fprintf('    Diagnostic plots generated successfully\n');
+    if is_verbose_logging(config)
+        fprintf('    Diagnostic plots generated successfully\n');
+    end
 end
 
 function plot_shaded_dual_panel(ax, time, y_left, left_name, left_label, ...
@@ -325,5 +338,29 @@ function apply_interval_shading(ax, intervals, face_color, face_alpha, label_nam
 
     if ~was_held
         hold(ax, 'off');
+    end
+end
+
+function [packoff_threshold, risk_thresholds] = resolve_plot_thresholds(config)
+    defaults = get_default_config();
+    packoff_threshold = defaults.thresholds.packoff_index;
+    risk_thresholds = defaults.risk.thresholds;
+
+    if isfield(config, 'thresholds') && isstruct(config.thresholds) && ...
+            isfield(config.thresholds, 'packoff_index') && ~isempty(config.thresholds.packoff_index)
+        packoff_threshold = config.thresholds.packoff_index;
+    end
+
+    if isfield(config, 'risk') && isstruct(config.risk) && ...
+            isfield(config.risk, 'thresholds') && numel(config.risk.thresholds) == 3
+        risk_thresholds = config.risk.thresholds;
+    end
+end
+
+function label = format_packoff_threshold(val)
+    if abs(val - round(val, 1)) < 1e-9
+        label = sprintf('%.1f', val);
+    else
+        label = sprintf('%g', val);
     end
 end

@@ -1,5 +1,9 @@
-function formations = generate_formation_model()
+function formations = generate_formation_model(verbose)
 % GENERATE_FORMATION_MODEL Create a synthetic geological formation table.
+%
+% Input (optional):
+%   verbose    - logical flag or config struct controlling console logging
+%                (defaults to true).
 %
 % Output:
 %   formations - table defining depth intervals, lithology, rock mechanical
@@ -48,5 +52,7 @@ function formations = generate_formation_model()
     formations.PPGradient = pp_gradient;
     formations.FGGradient = fg_gradient;
 
-    fprintf('    Formation model initialized: %d formations\n', height(formations));
+    if nargin < 1 || is_verbose_logging(verbose)
+        fprintf('    Formation model initialized: %d formations\n', height(formations));
+    end
 end

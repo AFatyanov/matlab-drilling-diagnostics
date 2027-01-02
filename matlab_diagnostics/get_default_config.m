@@ -20,8 +20,6 @@ function config = get_default_config()
 
     % Drilling fluid properties
     config.fluid.mud_weight_base = 1.15;          % g/cm^3
-    config.fluid.pv = 25;                         % cP
-    config.fluid.yp = 12;                         % lb/100ft^2
     config.fluid.rheology_factor = 1.0;
 
     % Nominal reference drilling parameters
@@ -29,7 +27,6 @@ function config = get_default_config()
     config.refs.RPM = 120;                        % rev/min
     config.refs.FlowRate = 1800;                  % L/min
     config.refs.ROP = 25;                         % m/h
-    config.refs.HSI = 2.0;                        % HP/in^2
     config.refs.PitVolume = 50;                   % base pit volume [m^3]
 
     % Scenario perturbations (Control Scenario runs with zero perturbations when false)
@@ -73,8 +70,32 @@ function config = get_default_config()
     config.thresholds.loss_margin = 0.03;         % g/cm^3
     config.thresholds.cuttings_capacity_m3 = 1.5; % Cuttings Capacity Threshold [m^3]
     config.thresholds.packoff_index = 1.0;        % dimensionless Pack-off Index threshold
-    config.thresholds.stuck_index = 1.0;
     config.thresholds.diff_stick_margin = 0.15;   % g/cm^3
+
+    % Complication trigger persistence, cooldown, and secondary thresholds
+    config.triggers = struct( ...
+        'window', 8, ...                          % persistence check window [samples]
+        'cooldown_min', 30, ...                   % cooldown to extend active complication [min]
+        'packoff_spp_trend', 5.0, ...             % bar SPP rise across trend window
+        'packoff_torque_trend', 0.5, ...          % kN*m Torque rise across trend window
+        'packoff_rop_trend', -2.0, ...            % m/h ROP drop across trend window
+        'stuck_mech_packoff_index', 1.2, ...      % dimensionless Pack-off Index for mechanical stuck
+        'stuck_mech_torque_min', 18.0, ...        % kN*m minimum Torque for mechanical stuck
+        'stuck_mech_rop_max', 5.0, ...            % m/h maximum ROP for mechanical stuck
+        'stuck_diff_rop_max', 0.5, ...            % m/h maximum ROP for differential stuck
+        'stuck_diff_rpm_max', 5.0, ...            % rev/min maximum RPM for differential stuck
+        'permeable_gas_min', 1.5, ...             % % Gas threshold indicating permeable zone
+        'permeable_index_min', 0.5);              % dimensionless formation PermeabilityIndex threshold
+
+    % Planned pipe Connection detection thresholds
+    config.connections = struct( ...
+        'flow_fraction', 0.6, ...                 % fraction of max FlowRate for reduced pump flow
+        'rop_max', 0.5, ...                       % m/h maximum ROP during Connection
+        'wob_max', 1.0, ...                       % metric tons maximum WOB during Connection
+        'rpm_max', 5.0, ...                       % rev/min maximum RPM during Connection
+        'leading_rpm_ratio', 0.5, ...             % leading-edge RPM ramp-down ratio
+        'trailing_rop_max', 5.0, ...              % m/h trailing-edge ROP recovery threshold
+        'min_gap', 4);                            % maximum sample gap to merge Connection intervals
 
     % Offline/batch detector settings (ADR-0003)
     config.detectors.window = 20;

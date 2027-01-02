@@ -240,7 +240,9 @@ function features_data = calculate_diagnostic_features(drilling_data, conn_mask,
     features_data.loss_risk_index = max(0, -features_data.fg_vs_ecd) * 10 + ...
                                      max(0, -features_data.pit_volume_trend) ./ 2;
 
-    fprintf('    Diagnostic features computed: 4 engineering, 4 physical, 15 statistical, 4 composite\n');
+    if is_verbose_logging(config)
+        fprintf('    Diagnostic features computed: 4 engineering, 4 physical, 15 statistical, 4 composite\n');
+    end
 end
 
 function slope = safe_linear_slope(x, y)

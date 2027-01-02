@@ -1,9 +1,10 @@
-function report_text = generate_report(drilling_data, final_events, conn_table, complications, evaluation)
+function report_text = generate_report(drilling_data, final_events, conn_table, complications, evaluation, verbose)
 % GENERATE_REPORT Generate an English diagnostic summary report.
 %
 % Syntax:
 %   report_text = generate_report(drilling_data, final_events, conn_table, complications)
 %   report_text = generate_report(drilling_data, final_events, conn_table, complications, evaluation)
+%   report_text = generate_report(drilling_data, final_events, conn_table, complications, evaluation, verbose)
 %
 % Inputs:
 %   drilling_data - struct containing simulation time vector, parameter table,
@@ -14,6 +15,8 @@ function report_text = generate_report(drilling_data, final_events, conn_table, 
 %   evaluation    - optional struct from evaluate_detections() containing
 %                   post-diagnosis Evaluation Metric results (TP, FP, FN,
 %                   Precision, Recall, F1)
+%   verbose       - optional logical flag or config struct controlling console
+%                   logging (defaults to true)
 %
 % Output:
 %   report_text   - char vector containing the formatted diagnostic report
@@ -187,5 +190,7 @@ function report_text = generate_report(drilling_data, final_events, conn_table, 
 
     report_text = strjoin(report, '\n');
 
-    fprintf('    Summary report generated: %d lines\n', numel(report));
+    if nargin < 6 || is_verbose_logging(verbose)
+        fprintf('    Summary report generated: %d lines\n', numel(report));
+    end
 end
