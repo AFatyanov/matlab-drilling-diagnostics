@@ -200,6 +200,26 @@ With no actual or predicted events, the evaluator returns `0.000` for undefined 
 
 </details>
 
+### Multi-seed benchmark (seeds 1–20)
+
+To sweep both the Perturbed Scenario and the `Control Scenario` quietly in memory across multiple RNG seeds (default `1:20`), run:
+
+```matlab
+summary = run_benchmark_suite(1:20);
+```
+
+The table below reports the aggregated offline synthetic benchmark in MATLAB R2025a across `seeds = 1:20` (20 perturbed runs with 4 simulated complications each, and 20 control runs with zero complications). Because only the stochastic noise realization changes while scenario designs remain fixed, these numbers verify synthetic pipeline stability and do not establish field generalization.
+
+| Canonical Class | TP | FP | FN | Precision | Recall | F1 |
+|-----------------|---:|---:|---:|----------:|-------:|---:|
+| `kick` | 20 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| `losses` | 20 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| `packoff` | 20 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| `stuck` | 20 | 0 | 0 | 1.000 | 1.000 | 1.000 |
+| **OVERALL (micro)** | **80** | **0** | **0** | **1.000** | **1.000** | **1.000** |
+
+Across all 20 `Control Scenario` runs (`enable_perturbations = false`), total simulated complications = `0` and total false positives (`summary.control.total_fp`) = `0`.
+
 ## Research opportunities
 
 - **Threshold sensitivity.** Vary a detection threshold in [`get_default_config.m`](matlab_diagnostics/get_default_config.m) while holding the scenario fixed. Track changes in recall and false alarms.
@@ -211,7 +231,7 @@ These are proposed experiments. When reporting results, record the release or co
 
 ## Testing and reproducibility
 
-Seven `matlab.unittest` suites cover the physical models, scenario generation, detector isolation, evaluation, reproducibility, and exported files. [MATLAB CI](https://github.com/AFatyanov/matlab-drilling-diagnostics/actions/workflows/matlab-ci.yml) runs the tests on pushes and pull requests.
+Ten `matlab.unittest` suites cover the physical models, scenario generation, configuration externalization, quiet mode, detector isolation, evaluation, multi-seed benchmarking, reproducibility, and exported files. [MATLAB CI](https://github.com/AFatyanov/matlab-drilling-diagnostics/actions/workflows/matlab-ci.yml) runs the tests on pushes and pull requests.
 
 Run the suite in MATLAB.
 
@@ -252,7 +272,9 @@ Set `opts.write_outputs = true` to save six data and report files. Enabling `opt
 matlab_diagnostics/
 ├── run_full_diagnostics.m           # Single-command CLI/script entry point
 ├── run_diagnostics_pipeline.m       # Callable, deterministic 13-step single-pass pipeline
+├── run_benchmark_suite.m            # Quiet in-memory multi-seed Perturbed & Control sweep
 ├── get_default_config.m             # Centralized simulation, physics, detector, risk & eval config
+├── is_verbose_logging.m             # Shared verbosity resolution helper for sub-modules
 ├── generate_formation_model.m       # Synthetic geological formation table (lithology & gradients)
 ├── generate_synthetic_drilling.m    # Synthetic drilling generator with Scenario Perturbations
 ├── detect_connections.m             # Planned pipe Connection masking (Drilling vs Connection)
@@ -263,6 +285,7 @@ matlab_diagnostics/
 ├── apply_sensor_response.m          # Physically signed surface sensor responses
 ├── calculate_diagnostic_features.m  # NaN-safe rolling baselines, z-scores, trends, risk indices
 ├── extract_event_segments.m         # Offline/batch contiguous-segment extraction helper
+├── build_detection_table.m          # Shared Detection table builder across Level 1–3 detectors
 ├── detect_events_level1.m           # Level 1 heuristic rule detector
 ├── detect_events_level2.m           # Level 2 engineering margin & hole-cleaning detector
 ├── detect_events_level3.m           # Level 3 statistical multi-signal voting detector
@@ -275,9 +298,12 @@ tests/
 ├── PhysicsModelsTest.m              # Analytical MSE, hydraulics MD/TVD separation, hole cleaning
 ├── ControlScenarioTest.m            # Initial hookload buoyancy, stationary pit noise, nominal run
 ├── ComplicationsPerturbationsTest.m # Trigger criteria, sensor directions, configurable profiles
+├── ConfigExternalizationTest.m      # Trigger, Connection, plot thresholds & build_detection_table
 ├── DetectorsAndIsolationTest.m      # NaN safety, ground-truth isolation, post-response physics
 ├── EvaluationMetricsTest.m          # Tolerance boundaries, 1-to-1 greedy matching, stuck mapping
 ├── PipelineSmokeTest.m              # In-memory execution, seed determinism, custom output dir
+├── QuietModeAndDeadCodeTest.m       # Silent opts.verbose=false & removed unused config/data fields
+├── BenchmarkSuiteTest.m             # Multi-seed determinism, aggregation invariants & zero-FP control
 └── OutputsAndLocalizationTest.m     # Zero Cyrillic, report metrics, plot legends, 8-artifact check
 ```
 
