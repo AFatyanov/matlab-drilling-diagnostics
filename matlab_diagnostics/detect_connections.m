@@ -107,8 +107,10 @@ for i = 1:n_conn
     conn_mask(merged_starts(i):merged_ends(i)) = true;
 end
 
-fprintf('    Detected Connections: %d (mask: %.1f%% of timeline)\n', ...
-        n_conn, sum(conn_mask)/n*100);
+if is_verbose_logging(config)
+    fprintf('    Detected Connections: %d (mask: %.1f%% of timeline)\n', ...
+            n_conn, sum(conn_mask)/n*100);
+end
 
 end
 

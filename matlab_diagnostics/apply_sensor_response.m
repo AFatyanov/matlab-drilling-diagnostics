@@ -116,5 +116,7 @@ function drilling_data = apply_sensor_response(drilling_data, complications, ...
 
     drilling_data.data = data;
 
-    fprintf('    Applied sensor response for %d complications\n', height(complications));
+    if is_verbose_logging(config)
+        fprintf('    Applied sensor response for %d complications\n', height(complications));
+    end
 end

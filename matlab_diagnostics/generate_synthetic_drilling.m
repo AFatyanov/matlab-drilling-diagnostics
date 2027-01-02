@@ -16,7 +16,7 @@ function drilling_data = generate_synthetic_drilling(config, formations)
         config = get_default_config();
     end
     if nargin < 2 || isempty(formations)
-        formations = generate_formation_model();
+        formations = generate_formation_model(is_verbose_logging(config));
     end
 
     % Seed RNG explicitly from configuration for deterministic generation
@@ -53,10 +53,6 @@ function drilling_data = generate_synthetic_drilling(config, formations)
     noise_memory = 0.7;
     noise_wob = 0; noise_rpm = 0; noise_torque = 0;
     noise_spp = 0; noise_flow = 0; noise_pit = 0; noise_gas = 0;
-    
-    % Wellbore and bit cross-sectional geometry
-    hole_area = pi/4 * config.geometry.hole_diameter_m^2;
-    bit_area = pi/4 * config.geometry.bit_diameter_m^2;
     
     % Scenario toggle (Control Scenario runs nominal drilling when false)
     enable_perturbations = true;
@@ -272,10 +268,11 @@ function drilling_data = generate_synthetic_drilling(config, formations)
                                Gas, PorePressure, FractureGradient);
     drilling_data.formations = formations;
     drilling_data.scenario = struct('enable_perturbations', enable_perturbations);
-    drilling_data.complications_ground_truth = table();
     
-    fprintf('    Synthetic data: MD %.1f to %.1f m\n', min(MD), max(MD));
-    fprintf('    Mean drilling ROP: %.1f m/h\n', mean(ROP(ROP > 0)));
+    if is_verbose_logging(config)
+        fprintf('    Synthetic data: MD %.1f to %.1f m\n', min(MD), max(MD));
+        fprintf('    Mean drilling ROP: %.1f m/h\n', mean(ROP(ROP > 0)));
+    end
 end
 
 function form = find_formation(formations, md)

@@ -66,7 +66,7 @@ function [MSE, mse_axial, mse_rotational] = calculate_mse(drilling_data, config,
     end
 
     valid_mse = MSE(~isnan(MSE));
-    if ~isempty(valid_mse)
+    if ~isempty(valid_mse) && is_verbose_logging(config)
         fprintf('    MSE: mean = %.1f, min = %.1f, max = %.1f MPa\n', ...
             mean(valid_mse), min(valid_mse), max(valid_mse));
     end

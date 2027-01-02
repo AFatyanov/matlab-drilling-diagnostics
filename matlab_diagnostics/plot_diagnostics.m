@@ -238,7 +238,9 @@ function fig_handles = plot_diagnostics(drilling_data, features_data, final_even
 
     fig_handles.risk_timeline = fig2;
 
-    fprintf('    Diagnostic plots generated successfully\n');
+    if is_verbose_logging(config)
+        fprintf('    Diagnostic plots generated successfully\n');
+    end
 end
 
 function plot_shaded_dual_panel(ax, time, y_left, left_name, left_label, ...

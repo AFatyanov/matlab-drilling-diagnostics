@@ -67,6 +67,8 @@ function [ECD, annular_velocity, pressure_loss_annulus, cuttings_pressure_loss] 
         end
     end
 
-    fprintf('    Hydraulics: mean AV = %.2f m/s, mean ECD = %.3f g/cm^3\n', ...
-        mean(annular_velocity), mean(ECD));
+    if is_verbose_logging(config)
+        fprintf('    Hydraulics: mean AV = %.2f m/s, mean ECD = %.3f g/cm^3\n', ...
+            mean(annular_velocity), mean(ECD));
+    end
 end

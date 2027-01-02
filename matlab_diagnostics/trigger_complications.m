@@ -52,7 +52,9 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
     window = trig.window;
     start_idx = max(window, 9);
     if n_points < start_idx
-        fprintf('    Triggered complications: 0\n');
+        if is_verbose_logging(config)
+            fprintf('    Triggered complications: 0\n');
+        end
         return;
     end
 
@@ -164,7 +166,9 @@ function complications = trigger_complications(drilling_data, ECD, cuttings_load
         end
     end
 
-    fprintf('    Triggered complications: %d\n', height(complications));
+    if is_verbose_logging(config)
+        fprintf('    Triggered complications: %d\n', height(complications));
+    end
 end
 
 function trig = resolve_trigger_params(config)

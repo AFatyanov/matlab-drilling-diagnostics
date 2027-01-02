@@ -20,8 +20,6 @@ function config = get_default_config()
 
     % Drilling fluid properties
     config.fluid.mud_weight_base = 1.15;          % g/cm^3
-    config.fluid.pv = 25;                         % cP
-    config.fluid.yp = 12;                         % lb/100ft^2
     config.fluid.rheology_factor = 1.0;
 
     % Nominal reference drilling parameters
@@ -29,7 +27,6 @@ function config = get_default_config()
     config.refs.RPM = 120;                        % rev/min
     config.refs.FlowRate = 1800;                  % L/min
     config.refs.ROP = 25;                         % m/h
-    config.refs.HSI = 2.0;                        % HP/in^2
     config.refs.PitVolume = 50;                   % base pit volume [m^3]
 
     % Scenario perturbations (Control Scenario runs with zero perturbations when false)
@@ -73,7 +70,6 @@ function config = get_default_config()
     config.thresholds.loss_margin = 0.03;         % g/cm^3
     config.thresholds.cuttings_capacity_m3 = 1.5; % Cuttings Capacity Threshold [m^3]
     config.thresholds.packoff_index = 1.0;        % dimensionless Pack-off Index threshold
-    config.thresholds.stuck_index = 1.0;
     config.thresholds.diff_stick_margin = 0.15;   % g/cm^3
 
     % Complication trigger persistence, cooldown, and secondary thresholds
