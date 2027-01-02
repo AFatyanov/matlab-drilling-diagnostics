@@ -1,8 +1,9 @@
-function [conn_mask, conn_table] = detect_connections(drilling_data)
+function [conn_mask, conn_table] = detect_connections(drilling_data, config)
 % DETECT_CONNECTIONS Identify planned pipe Connection intervals.
 %
-% Input:
+% Inputs:
 %   drilling_data - struct containing time vector and drilling parameter table
+%   config        - optional configuration struct (defaults to get_default_config())
 %
 % Outputs:
 %   conn_mask  - logical vector [Nx1], true during a planned pipe Connection
@@ -12,7 +13,13 @@ function [conn_mask, conn_table] = detect_connections(drilling_data)
 %   Combines stopped drilling/rotation (low ROP, WOB, RPM) with reduced pump
 %   flow rate so non-connection stationary or stuck-pipe regimes are not
 %   falsely masked, expands transitions on both edges, and merges intervals
-%   separated by gaps shorter than 4 samples (1 hour at 15-minute sampling).
+%   separated by gaps at or below config.connections.min_gap samples.
+
+if nargin < 2 || isempty(config)
+    config = get_default_config();
+end
+
+p = resolve_connection_params(config);
 
 data = drilling_data.data;
 n = height(data);
@@ -22,11 +29,12 @@ n = height(data);
 % avoiding false masking of non-connection stationary or stuck-pipe regimes.
 flow_ref = max(data.FlowRate);
 if flow_ref > 0
-    is_low_flow = data.FlowRate < (0.6 * flow_ref);
+    is_low_flow = data.FlowRate < (p.flow_fraction * flow_ref);
 else
     is_low_flow = true(n, 1);
 end
-conn_mask = (data.ROP <= 0.5) & (data.WOB <= 1.0) & (data.RPM <= 5.0) & is_low_flow;
+conn_mask = (data.ROP <= p.rop_max) & (data.WOB <= p.wob_max) & ...
+    (data.RPM <= p.rpm_max) & is_low_flow;
 
 %% Mask expansion: capture connection ramp-down and ramp-up transitions
 % During a pipe Connection, WOB is picked up off bottom, rotation and pumps
@@ -35,7 +43,7 @@ conn_mask = (data.ROP <= 0.5) & (data.WOB <= 1.0) & (data.RPM <= 5.0) & is_low_f
 % Leading edge transition (WOB picked up, RPM ramping down)
 for i = 2:n
     if conn_mask(i) && ~conn_mask(i-1)
-        if data.RPM(i-1) < data.RPM(max(1, i-3)) * 0.5
+        if data.RPM(i-1) < data.RPM(max(1, i-3)) * p.leading_rpm_ratio
             conn_mask(max(1, i-2):i) = true;
         end
     end
@@ -44,15 +52,15 @@ end
 % Trailing edge transition (drilling parameters recovering)
 for i = 1:n-1
     if conn_mask(i) && ~conn_mask(i+1)
-        if data.ROP(min(n, i+2)) < 5
+        if data.ROP(min(n, i+2)) < p.trailing_rop_max
             conn_mask(i:min(n, i+2)) = true;
         end
     end
 end
 
 %% Merge contiguous intervals
-% Merge nearby Connection segments separated by <= 4 samples (1 hour)
-min_gap = 4;
+% Merge nearby Connection segments separated by <= min_gap samples
+min_gap = p.min_gap;
 transitions = diff([false; conn_mask; false]);
 starts = find(transitions == 1);
 ends = find(transitions == -1) - 1;
@@ -78,6 +86,9 @@ merged_ends(end+1) = ends(end);
 %% Build Connection interval summary table
 if n >= 2
     dt_minutes = minutes(median(diff(drilling_data.time)));
+elseif isfield(config, 'simulation') && isfield(config.simulation, 'dt_minutes') && ...
+        ~isempty(config.simulation.dt_minutes)
+    dt_minutes = config.simulation.dt_minutes;
 else
     dt_minutes = 15;
 end
@@ -99,4 +110,18 @@ end
 fprintf('    Detected Connections: %d (mask: %.1f%% of timeline)\n', ...
         n_conn, sum(conn_mask)/n*100);
 
+end
+
+function p = resolve_connection_params(config)
+    defaults = get_default_config();
+    p = defaults.connections;
+    if isfield(config, 'connections') && isstruct(config.connections)
+        fields = fieldnames(p);
+        for k = 1:numel(fields)
+            f = fields{k};
+            if isfield(config.connections, f) && ~isempty(config.connections.(f))
+                p.(f) = config.connections.(f);
+            end
+        end
+    end
 end

@@ -60,7 +60,7 @@ function results = run_diagnostics_pipeline(config, opts)
     if opts.verbose
         fprintf('[3/13] Detecting pipe connections...\n');
     end
-    [conn_mask, conn_table] = detect_connections(drilling_data);
+    [conn_mask, conn_table] = detect_connections(drilling_data, config);
 
     % Step 4: Simulation-stage physical state calculations (pre-response)
     if opts.verbose
@@ -148,7 +148,7 @@ function results = run_diagnostics_pipeline(config, opts)
             fprintf('[12/13] Generating diagnostic plots...\n');
         end
         fig_handles = plot_diagnostics(drilling_data, features_data, final_events, ...
-            conn_mask, ECD, cuttings_load, packoff_index, MSE);
+            conn_mask, ECD, cuttings_load, packoff_index, MSE, config);
     end
 
     % Step 13: Text report
